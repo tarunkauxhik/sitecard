@@ -91,11 +91,11 @@ Turn on branch protection for `main` in GitHub settings: require the `ci` check 
 
 ## 5. Local development (Windows 11)
 
-Everything runs natively on Windows. Docker only runs Postgres and Redis (and badsite later).
+Everything runs natively on Windows. Docker only runs Kafka, Postgres and Redis (and badsite later).
 
 | Command | Does |
 | --- | --- |
-| `task up` | start Postgres + Redis, wait until healthy |
+| `task up` | start Kafka + Postgres + Redis, wait until healthy |
 | `task ps` | show containers |
 | `task down` | stop containers (data kept) |
 | `task api` | run the api with live reload (air) on http://127.0.0.1:8090 |
@@ -119,10 +119,11 @@ merge to `main`.
 Docker 29.8, Compose v5.6, nginx 1.24. Ports in use: 22, 80, 443, 3000, 3001, 3389, 6333, 8000.
 **Sitecard api uses 127.0.0.1:8090.**
 
-**Memory limits per container** (total ≈ 3 GB): api 128M, worker-fast 128M, aggregator 128M,
-ai-reporter 192M, worker-browser 1.5G, egress proxy 64M, Postgres 512M, Redis 256M.
+**Memory limits per container** (total ≈ 4 GB of ~9 GB free): api 128M, worker-fast 128M,
+aggregator 128M, ai-reporter 192M, worker-browser 1.5G, egress proxy 64M, Kafka 1G (heap 512M),
+Postgres 512M, Redis 256M.
 
-**Isolation:** network `internal` (`internal: true`, no internet) for all services + Postgres + Redis;
+**Isolation:** network `internal` (`internal: true`, no internet) for all services + Kafka + Postgres + Redis;
 network `egress` only for api, worker-fast, ai-reporter, proxy. worker-browser is on `internal` only,
 so the proxy is its only way out. Only api publishes a port. Docker cleanup filters by label
 `project=sitecard` so other projects are never touched.
@@ -216,7 +217,8 @@ Follow the trail: `scan_id` in the UI → trace in Grafana → log line → code
 | Symptom | Check | Fix |
 | --- | --- | --- |
 | 502 / Cloudflare error | `curl -s 127.0.0.1:8090/healthz`; `docker compose ps`; `sudo tail /var/log/nginx/error.log` | restart api; roll back if just deployed |
-| Scans stuck "running" | `docker compose exec redis redis-cli XPENDING tasks:fast workers`; worker logs | restart worker; check `dlq` |
+| Scans stuck "running" | consumer lag: `docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --all-groups`; worker logs | restart worker; check `*.dlq` topics |
+| Kafka won't start / disk | `docker compose logs kafka`; `df -h` | check retention settings; free disk |
 | Progress arrives all at once | response headers on events URL | `proxy_buffering off`; heartbeat |
 | Deploy failed | Actions log; `deploys.log` | auto-rollback ran; fix forward in a PR |
 | VM slow / other projects hit | `docker stats --no-stream` | stop worker-browser; lower limits |

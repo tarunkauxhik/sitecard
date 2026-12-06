@@ -15,7 +15,7 @@ This file is the "what and why". `PLAYBOOK.md` is the "how we work and deploy".
 - One input, instant value: URL in, first results in ~3 s, full report in ~30 s.
 - Every finding backed by evidence the user can expand (raw header, cert dates, slow request).
 - A fix list a non-expert can act on.
-- Show real system design: fan-out/fan-in over a message bus, independently scaled workers,
+- Show real system design: fan-out/fan-in over Apache Kafka, independently scaled workers,
   request coalescing, multi-layer caching, backpressure, graceful degradation, SSRF defence.
 - Real traffic without needing an audience: the "State of Indian Websites" scan of ~1,000 sites.
 
@@ -106,21 +106,21 @@ columns), desktop > 1024 (score rail | findings | sticky fix list). Landing JS <
 
 ## 5. Architecture
 
-One scan fans out through Redis Streams to two kinds of workers and fans back in to an aggregator.
-Five small services, each with a reason to exist, plus Postgres and Redis.
+One scan fans out through Apache Kafka to two kinds of workers and fans back in to an aggregator.
+Five small services, each with a reason to exist, plus Kafka, Postgres and Redis.
 
 ```mermaid
 flowchart LR
   U[Browser] -->|REST + SSE| API[api]
   API --> PG[(Postgres)]
-  API <--> R[(Redis)]
-  API -->|tasks:fast| WF[worker-fast]
-  API -->|tasks:browser| WB[worker-browser]
+  API <--> R[(Redis: cache, limits, pub/sub)]
+  API -->|scan.tasks.fast| WF[worker-fast]
+  API -->|scan.tasks.browser| WB[worker-browser]
   WB --> P[egress proxy] --> NET((Internet))
-  WF -->|results| AG[aggregator]
-  WB -->|results| AG
+  WF -->|scan.results| AG[aggregator]
+  WB -->|scan.results| AG
   AG --> PG
-  AG -->|completed| AI[ai-reporter] --> LLM[LLM API]
+  AG -->|scan.completed| AI[ai-reporter] --> LLM[LLM API]
 ```
 
 | Service | Lang | Job | Why separate |
@@ -131,9 +131,10 @@ flowchart LR
 | `aggregator` | Go | Collects results, writes findings, scores, decides completion | One owner of scan state |
 | `ai-reporter` | TS | Findings → validated fix list | Slow external call, own budget/fallback |
 
-Infra: Postgres 16, Redis 7 (cache, rate limits, streams, pub/sub), Smokescreen egress proxy,
-Grafana Cloud (OpenTelemetry). The bus is behind a Go interface (`Publish`, `Consume`), so Kafka
-can replace Redis Streams later by writing one adapter.
+Arrow labels are Kafka topics. Infra: Apache Kafka 4 (single broker, KRaft, no ZooKeeper) for
+task/result events; Redis 7 for cache, rate limits, in-flight locks and SSE pub/sub; Postgres 16;
+Smokescreen egress proxy; Grafana Cloud (OpenTelemetry). Services talk to a small bus interface
+(`Publish`, `Consume`), so business logic never imports the Kafka client directly.
 
 ### Scan lifecycle
 
@@ -142,6 +143,7 @@ sequenceDiagram
   participant B as Browser
   participant A as api
   participant R as Redis
+  participant K as Kafka
   participant W as workers
   participant G as aggregator
   participant AI as ai-reporter
@@ -149,14 +151,15 @@ sequenceDiagram
   A->>A: normalise, SSRF check, rate limit
   A->>R: cached? running? (coalescing)
   A->>A: scan + outbox row in one DB transaction
-  A->>R: outbox relay → tasks:fast, tasks:browser
+  A->>K: outbox relay → scan.tasks.fast, scan.tasks.browser
   A-->>B: 202 {scan_id}; browser opens SSE
-  W->>R: XREADGROUP task, run checks
-  W->>R: XADD results, then XACK
-  G->>R: read results, upsert, publish progress
+  K->>W: consume task, run checks
+  W->>K: produce scan.results, then commit offset
+  K->>G: consume results, upsert, commit offset
+  G->>R: publish progress (pub/sub)
   A-->>B: SSE progress events
-  G->>R: XADD completed (all checks or deadline)
-  AI->>R: read completed, call LLM, validate
+  G->>K: produce scan.completed (all checks or deadline)
+  K->>AI: consume, call LLM, validate
   A-->>B: SSE report.ready
 ```
 
@@ -165,21 +168,29 @@ Key rules:
 - **At-least-once + idempotency:** results are upserted on `(scan_id, check)`, so redelivery is harmless.
 - **Coalescing:** `SET inflight:{domain} {scan_id} NX EX 60`; a second caller joins the running scan.
 - **Deadline:** 30 s per scan; missing checks become "not available", never a blank page.
-- **Redelivery:** tasks not acked in 60 s are reclaimed (`XAUTOCLAIM`); after 3 attempts → `dlq`.
+- **At-least-once:** consumers commit offsets only after their work is saved. A crash means the
+  message is delivered again after the group rebalances, which idempotency makes harmless.
+- **Poison messages:** a message that keeps failing is retried in-process (3 times, backoff), then sent
+  to `<topic>.dlq` and committed, so one bad message never blocks a partition.
 
-### Streams
+### Kafka topics
 
-| Stream | Producer | Consumer group | Notes |
-| --- | --- | --- | --- |
-| `tasks:fast` | api (outbox relay) | worker-fast | headers + dns_tls + tech |
-| `tasks:browser` | api (outbox relay) | worker-browser | concurrency 1 on the VM |
-| `tasks:bulk` | bulk scan script | worker-browser | only when `tasks:browser` is empty |
-| `results` | workers | aggregator | |
-| `completed` | aggregator | ai-reporter | |
-| `dlq` | any consumer | `task replay-dlq` | after 3 failed attempts |
+| Topic | Key | Partitions | Producer | Consumer group |
+| --- | --- | --- | --- | --- |
+| `scan.tasks.fast` | scan_id | 3 | api (outbox relay) | `worker-fast` |
+| `scan.tasks.browser` | scan_id | 3 | api (outbox relay) | `worker-browser` |
+| `scan.tasks.bulk` | scan_id | 1 | bulk scan script | `worker-browser` (paused while user tasks wait) |
+| `scan.results` | scan_id | 3 | both workers | `aggregator` |
+| `scan.completed` | scan_id | 3 | aggregator | `ai-reporter` |
+| `<topic>.dlq` | original | 1 | any consumer | none (`task replay-dlq`) |
 
-All streams capped with `MAXLEN ~`. Redis `maxmemory-policy volatile-lru` so only keys with a TTL
-(cache) can be evicted, never stream keys.
+- Keying by `scan_id` keeps every message of one scan in one partition, in order.
+- 3 partitions = up to 3 consumers per group can share the work.
+- Single broker, replication factor 1: fine for a portfolio. Production would be 3 brokers,
+  replication 3, `min.insync.replicas=2` (say this in interviews).
+- Producer: `acks=all`, idempotent producer on. Retention: 24 h for tasks/results, 7 days for DLQs.
+- Topics are created explicitly at startup (`auto.create.topics.enable=false`).
+- Redis (`maxmemory-policy volatile-lru`) only holds cache, locks, rate limits and pub/sub.
 
 ### Contracts (`contracts/*.schema.json`, JSON Schema 2020-12)
 
@@ -188,7 +199,7 @@ safe; renaming/removing a field means `version: 2`.
 
 **ScanRequest** (`POST /v1/scans` body): `url` string, required, max 2048. Query and fragment dropped.
 
-**Task** (`tasks:*`):
+**Task** (topics `scan.tasks.*`):
 
 | Field | Type | Notes |
 | --- | --- | --- |
@@ -197,10 +208,10 @@ safe; renaming/removing a field means `version: 2`.
 | `kind` | `fast` \| `browser` | |
 | `url` | string | already normalised + SSRF-checked |
 | `deadline` | date-time | worker reports `timeout` after this |
-| `attempt` | int ≥ 1 | increments on redelivery |
+| `attempt` | int ≥ 1 | 1 normally; higher when replayed from a DLQ |
 | `trace_id` | string, optional | OpenTelemetry |
 
-**Result** (`results`):
+**Result** (topic `scan.results`):
 
 | Field | Type | Notes |
 | --- | --- | --- |
@@ -236,8 +247,8 @@ safe; renaming/removing a field means `version: 2`.
 
 ### Failure handling
 - Timeouts: 10 s per fast check, 25 s Lighthouse, 30 s per scan → partial report.
-- Retries: backoff + jitter, max 3, then `dlq`.
-- Backpressure: worker-browser takes a task only when its browser is free; queue length → "position in line".
+- Retries: backoff + jitter, max 3, then `<topic>.dlq`.
+- Backpressure: worker-browser fetches a task only when its browser is free; consumer lag → "position in line".
 - Circuit breaker on LLM: rule-based fixes for 5 min after repeated failures.
 - Graceful shutdown: finish task, ack, exit.
 - Every container has CPU/memory limits (the VM is shared).
@@ -260,7 +271,7 @@ safe; renaming/removing a field means `version: 2`.
 | Secret leaks (LLM key) | key only in ai-reporter env on VM; gitleaks in CI; push protection; provider spend cap | CI |
 | Tokens in pasted URLs | strip query + fragment before storing/showing | unit test |
 | API keys / login | keys hashed, shown once, revocable; OAuth `state`; cookies HttpOnly, Secure, SameSite=Lax | integration |
-| DB exposure | internal network, passwords, Redis ACL per service, no published ports | CI check on compose |
+| Kafka / DB exposure | Kafka, Postgres, Redis on the internal network only, no published ports; passwords; Redis ACL per service | CI check on compose |
 | Supply chain | lockfiles, Dependabot, Trivy, minimal non-root images | CI |
 | Ethics | passive checks only, opt-out list, aggregate-only publishing, private disclosure (CERT-In for govt sites) | review |
 
@@ -283,7 +294,9 @@ otherwise rate limits can be bypassed with a fake header.
 | Stale cache after a fix | "scanned 3 h ago" + Rescan (1/min/domain) |
 | Coalescing lock expires / stale lock | DB status is the truth; lock TTL = deadline + margin |
 | Late result after deadline | store, don't change grade, mark "late" |
-| Redis evicts tasks | `volatile-lru`, `MAXLEN`, memory alert |
+| Poison message blocks a partition | in-process retries, then DLQ + commit |
+| Kafka disk fills up | 24 h retention, disk alert at 80% |
+| Consumer stuck, lag grows | lag alert; restart; check DLQ |
 | SSE arrives all at once | nginx `proxy_buffering off`, `X-Accel-Buffering: no`, heartbeat 15 s |
 | Scores look official | publish rubric, store `score_version` |
 | AI gives nginx fix for Apache | pass detected server to prompt; evals check it |
@@ -299,6 +312,7 @@ otherwise rate limits can be bypassed with a fake header.
 | api, worker-fast, aggregator | Go (one module) |
 | worker-browser, ai-reporter | TypeScript on Node 24 (npm workspaces) |
 | Frontend | Next.js + Tailwind (own tokens) on Vercel |
+| Events | Apache Kafka 4 (official `apache/kafka` image, KRaft); Go client franz-go; TS client `@confluentinc/kafka-javascript` |
 | Data | Postgres 16, Redis 7 (self-hosted in Docker on the VM) |
 | Egress proxy | Smokescreen |
 | Observability | OpenTelemetry → Grafana Cloud free tier |
@@ -308,7 +322,7 @@ otherwise rate limits can be bypassed with a fake header.
 | Task runner | Task (`Taskfile.yml`) |
 
 ADRs live in `docs/adr/`. Planned:
-- 0001 Redis Streams instead of Kafka for v1 (written)
+- 0001 Apache Kafka for task/result events (written)
 - 0002 Go + TypeScript
 - 0003 REST + SSE, no GraphQL
 - 0004 Outbox pattern
@@ -341,7 +355,7 @@ ADRs live in `docs/adr/`. Planned:
 AI fix list p95 < 15 s after completion; api availability 99.5%.
 
 **Instrument:** one trace per scan (trace context inside each stream message); metrics for scans,
-check durations, pending tasks per group, cache hit ratio per layer, coalesced requests, browser queue,
+check durations, consumer lag per group, cache hit ratio per layer, coalesced requests, browser queue,
 LLM tokens/cost/fallbacks; JSON logs with `scan_id` + `trace_id`. Alerts to Telegram.
 
 | Test level | What | Tool |
@@ -360,19 +374,18 @@ LLM tokens/cost/fallbacks; JSON logs with `scan_id` + `trace_id`. Alerts to Tele
 
 - **Step 0 – Foundations:** repo, docs, CI, local Postgres/Redis, hello-world api ✅; contracts;
   deploy pipeline + nginx + Cloudflare; hello-world live over HTTPS.
-- **Step 1 – Walking skeleton:** `POST /v1/scans`, SSRF guard v1, outbox → `tasks:fast`, worker-fast
+- **Step 1 – Walking skeleton:** Kafka in local compose, `POST /v1/scans`, SSRF guard v1, outbox →
+  `scan.tasks.fast`, worker-fast
   headers check, aggregator completes scan, plain report page. Live in production.
 - **Step 2 – More checks, live progress:** DNS/TLS + tech checks, scoring v1, SSE progress, full SSRF
   test table, rate limiting with real client IP.
 - **Step 3 – Slow path + caching:** worker-browser behind egress proxy, queue position, deadlines,
-  partial reports, retries, dlq, bot-protection detection, report cache, coalescing, Bloom filter.
+  partial reports, retries, DLQ topics, bot-protection detection, report cache, coalescing, Bloom filter.
 - **Step 4 – AI + real UI:** ai-reporter with guardrails + evals, landing + report pages to the design
   rules, responsive, history.
 - **Step 5 – Hardening:** tracing, dashboards, alerts, k6 + chaos numbers, API keys + docs, backups.
 - **Step 6 – India report + launch:** bulk scan 1,000 sites politely, `/india`, `/how-it-works`,
   README numbers, demo video, launch.
-- **Step 7 (optional) – Kafka adapter:** implement the bus interface on Kafka (Redpanda) and switch
-  by config, without touching business logic.
 
 Cut first if short on time: screenshots, history, India explorer (keep static stats), API keys.
 Never cut: SSRF guard, caching, coalescing, partial failure handling, AI guardrails.
@@ -390,10 +403,10 @@ Never cut: SSRF guard, caching, coalescing, partial failure handling, AI guardra
 ## 13. Interview kit
 
 **30 s:** "Paste a URL, get speed, security, SSL, DNS and tech checks with an AI-ranked fix list in
-~30 s. Each scan fans out over Redis Streams to independent workers, with coalescing and caching so a
+~30 s. Each scan fans out over Kafka to independent workers, with coalescing and caching so a
 viral site costs one scan. It's live, load-tested, and I scanned 1,000 Indian websites with it."
 
-**Be ready for:** why Redis Streams not Kafka (ADR 0001); aggregator crashes mid-scan (idempotent
+**Be ready for:** why Kafka, and how production Kafka differs (ADR 0001); aggregator crashes mid-scan (idempotent
 upserts, ack after write); duplicate messages; outbox; 1,000 people scanning one site; SSRF; how you
 know the AI isn't inventing things; scaling 100×; why not GraphQL/Kubernetes; what you'd do differently.
 

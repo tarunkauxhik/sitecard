@@ -3,9 +3,10 @@
 Read by Codex, Cursor and Kilo Code directly, and by Claude Code via CLAUDE.md.
 
 ## Read first, every session
-1. docs/STATUS.md: where the project is. Work on ONE task from "Next".
-2. docs/PLAN.md: the section for your task (architecture, contracts, security, design rules).
-3. docs/PLAYBOOK.md: how we work (only when the task touches workflow, CI or deploy).
+1. docs/CONTEXT.md once per new tool/session: environments, VM rules, history.
+2. docs/STATUS.md: where the project is. Work on ONE task from "Next".
+3. docs/PLAN.md: the section for your task (architecture, contracts, security, design rules).
+4. docs/PLAYBOOK.md: how we work (only when the task touches workflow, CI or deploy).
 
 At the end of a session: update docs/STATUS.md (done, half-done, exact next step, failing tests).
 
@@ -18,7 +19,9 @@ At the end of a session: update docs/STATUS.md (done, half-done, exact next step
 ## Stack
 Go (one module, go.mod at root): services/api, services/worker-fast, services/aggregator, pkg/
 TypeScript (npm workspaces, added later): web, services/worker-browser, services/ai-reporter
-Postgres 16, Redis 7 (Redis Streams for tasks/results). contracts/ is the source of truth for messages.
+Apache Kafka 4 for task/result events (franz-go in Go, @confluentinc/kafka-javascript in TS),
+Redis 7 for cache/rate limits/locks/pub-sub, Postgres 16. contracts/ is the source of truth for messages.
+Only the bus adapter imports the Kafka client; services use the bus interface.
 
 ## Rules
 - Plan first: list your steps (max 6 bullets) and wait for OK before editing.
@@ -36,7 +39,7 @@ Postgres 16, Redis 7 (Redis Streams for tasks/results). contracts/ is the source
 ## Environment
 Dev: Windows 11 (PowerShell). CI and production: Linux arm64.
 Local commands live in Taskfile.yml, not bash scripts.
-Locally only Postgres and Redis run in Docker; Go services run with air.
+Locally only Kafka, Postgres and Redis run in Docker; Go services run with air.
 
 ## Commands
 task up | task down | task ps | task api | task test | task lint

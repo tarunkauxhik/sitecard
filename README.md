@@ -4,6 +4,7 @@ Paste any website, get a full health check in seconds, and know exactly what to 
 
 Work in progress.
 
+- Context (start here): [docs/CONTEXT.md](docs/CONTEXT.md)
 - What we're building and why: [docs/PLAN.md](docs/PLAN.md)
 - How we work and deploy: [docs/PLAYBOOK.md](docs/PLAYBOOK.md)
 - Where we are now: [docs/STATUS.md](docs/STATUS.md)
