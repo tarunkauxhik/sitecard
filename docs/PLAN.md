@@ -197,7 +197,11 @@ Key rules:
 Source of truth for messages. Go and TS types are generated from them. Adding an optional field is
 safe; renaming/removing a field means `version: 2`.
 
-**ScanRequest** (`POST /v1/scans` body): `url` string, required, max 2048. Query and fragment dropped.
+Run the contract examples with `npm ci --prefix contracts` followed by `npm test --prefix contracts`.
+The test-only `@exodus/schemasafe` dependency validates draft 2020-12, including UUID and date-time formats.
+
+**ScanRequest** (`POST /v1/scans` body): `url` string, required, max 2048. The API drops the query
+and fragment during URL normalization.
 
 **Task** (topics `scan.tasks.*`):
 
