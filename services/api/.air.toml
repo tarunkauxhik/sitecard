@@ -1,0 +1,10 @@
+# Live reload for the api. Run `air` from services/api, or `task api` from the repo root.
+root = "."
+tmp_dir = "tmp"
+
+[build]
+cmd = "go build -o ./tmp/api.exe ./cmd/api"
+bin = "./tmp/api.exe"
+include_ext = ["go"]
+exclude_dir = ["tmp"]
+delay = 500

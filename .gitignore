@@ -1,0 +1,21 @@
+# Secrets: never commit
+.env
+.env.*
+!.env.example
+
+# Go
+*.exe
+*.test
+*.out
+tmp/
+
+# Node
+node_modules/
+dist/
+.next/
+
+# OS and editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json

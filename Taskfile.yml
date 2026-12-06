@@ -1,0 +1,33 @@
+version: '3'
+
+tasks:
+  up:
+    desc: Start Postgres and Redis in Docker
+    cmds:
+      - docker compose up -d --wait
+
+  down:
+    desc: Stop local containers (data is kept)
+    cmds:
+      - docker compose down
+
+  ps:
+    desc: Show local containers
+    cmds:
+      - docker compose ps
+
+  api:
+    desc: Run the api with live reload (air)
+    dir: services/api
+    cmds:
+      - air
+
+  test:
+    desc: Run all tests (same as CI)
+    cmds:
+      - go test ./...
+
+  lint:
+    desc: Static checks (same as CI)
+    cmds:
+      - go vet ./...
