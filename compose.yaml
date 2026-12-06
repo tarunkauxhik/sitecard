@@ -29,5 +29,72 @@ services:
       timeout: 3s
       retries: 10
 
+  kafka:
+    image: apache/kafka:4.4.0
+    mem_limit: 1g
+    ports:
+      - "127.0.0.1:9092:9092"
+    volumes:
+      - kafkadata:/var/lib/kafka/data
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://127.0.0.1:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      SITECARD_SCAN_TOPICS: scan.tasks.fast scan.tasks.browser scan.tasks.bulk scan.results scan.completed
+    post_start:
+      - command:
+          - timeout
+          - "90"
+          - /bin/sh
+          - -ec
+          - |
+            export KAFKA_HEAP_OPTS="-Xms32m -Xmx128m"
+            kafka_topics() {
+              /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:9092 "$$@"
+            }
+
+            # Compose can run this hook before the broker accepts requests.
+            until timeout 8 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:9092 --list >/dev/null 2>&1; do
+              sleep 1
+            done
+
+            for topic in $$SITECARD_SCAN_TOPICS; do
+              case "$$topic" in
+                scan.tasks.bulk) partitions=1 ;;
+                *) partitions=3 ;;
+              esac
+              kafka_topics --create --if-not-exists --topic "$$topic" \
+                --partitions "$$partitions" --replication-factor 1 --config retention.ms=86400000
+              kafka_topics --create --if-not-exists --topic "$$topic.dlq" \
+                --partitions 1 --replication-factor 1 --config retention.ms=604800000
+            done
+    healthcheck:
+      test:
+        - CMD
+        - /bin/sh
+        - -ec
+        - |
+          export KAFKA_HEAP_OPTS="-Xms32m -Xmx128m"
+          topics=$$(/opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:9092 --list)
+          for topic in $$SITECARD_SCAN_TOPICS; do
+            printf '%s\n' "$$topics" | grep -Fxq "$$topic"
+            printf '%s\n' "$$topics" | grep -Fxq "$$topic.dlq"
+          done
+      interval: 10s
+      timeout: 8s
+      start_period: 90s
+      retries: 3
+
 volumes:
   pgdata:
+  kafkadata:
