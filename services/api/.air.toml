@@ -4,7 +4,7 @@ tmp_dir = "tmp"
 
 [build]
 cmd = "go build -o ./tmp/api.exe ./cmd/api"
-bin = "./tmp/api.exe"
+entrypoint = ["./tmp/api.exe"]
 include_ext = ["go"]
 exclude_dir = ["tmp"]
 delay = 500
