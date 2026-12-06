@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Result",
+  "type": "object",
+  "required": [
+    "version",
+    "scan_id",
+    "check",
+    "status",
+    "duration_ms",
+    "findings"
+  ],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "scan_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "check": {
+      "enum": [
+        "headers",
+        "dns_tls",
+        "tech",
+        "perf",
+        "screenshot"
+      ]
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "failed",
+        "timeout",
+        "blocked"
+      ]
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "error": {
+      "type": "string"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "severity",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "critical",
+              "warning",
+              "info",
+              "pass"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "evidence": {}
+        }
+      }
+    }
+  }
+}
