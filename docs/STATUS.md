@@ -11,7 +11,7 @@ Done:
 - Laptop and VM checked; 2 GB swap added on VM; api port on VM will be 127.0.0.1:8090
 - docs/CONTEXT.md, docs/PLAN.md, docs/PLAYBOOK.md, AGENTS.md in the repo
 - Decision: Apache Kafka for task/result events (ADR 0001)
-- Local Kafka and startup topics verified on `feat/local-kafka`
+- Local Kafka healthy on `127.0.0.1:9092`; `task up` waits for all five topics and their DLQs
 - Three JSON Schema 2020-12 contracts and passing example tests on `feat/contracts`
 
 Next:
@@ -21,4 +21,4 @@ Next:
 
 Open problems: none
 
-Last session: 2026-12-06, verified all three contract tests after a clean npm install. Both `task test` and `task lint` passed.
+Last session: 2026-12-06, verified Kafka host access, topic settings and repeated `task up`; all three contract tests passed after a clean npm install. Both `task test` and `task lint` passed.
