@@ -1,0 +1,244 @@
+# Sitecard: playbook
+
+How we build, ship and run Sitecard. `PLAN.md` says what we build; `STATUS.md` says where we are.
+
+---
+
+## 1. Who does what
+
+| Who | Does |
+| --- | --- |
+| AI coding tools (Claude Code, Codex, Cursor, Kilo Code) | Write code and tests, one task at a time, following `AGENTS.md` |
+| You | Pick the task, approve the plan, run and check it, review the diff, merge, do all VM / DNS / secrets work |
+| Claude (chat) | Planning, decisions, reviewing tricky parts, infra and debugging help when the tools get stuck |
+
+Rules that never change:
+1. The repo is the memory. Rules in `AGENTS.md`, progress in `docs/STATUS.md`, decisions in `docs/adr/`.
+2. One task = one branch = one pull request.
+3. A task is done when `task test` and `task lint` pass, CI is green, and you checked it yourself.
+4. If you can't explain a diff, don't merge it yet.
+5. Production broken? Roll back first, debug second.
+
+---
+
+## 2. Same setup in every AI tool
+
+All four tools read the same rules file, so switching never changes behaviour.
+
+| Tool | Reads | Notes |
+| --- | --- | --- |
+| Codex (app / VS Code) | `AGENTS.md` | native |
+| Cursor | `AGENTS.md` | native (also reads `CLAUDE.md`) |
+| Kilo Code | `AGENTS.md` | native |
+| Claude Code (app / VS Code) | `CLAUDE.md` → `@AGENTS.md` | the one-line `CLAUDE.md` imports `AGENTS.md` |
+
+Do not add tool-specific rule files (`.cursor/rules`, `.kilo/rules`, ...). One file, one truth.
+
+**codebase-memory MCP:** enable it once in each tool's own MCP settings (it is a per-tool, per-machine
+setting, so it is not committed to the repo). The first time in a tool, say "Index this project".
+After that the graph refreshes itself on file changes. `AGENTS.md` tells every tool to use it before
+reading files one by one.
+
+---
+
+## 3. Sessions and switching tools
+
+**Start of a session** (paste, fill the task):
+
+```
+Read AGENTS.md, docs/STATUS.md and the relevant section of docs/PLAN.md.
+Task: <one task from "Next" in STATUS.md>
+Done when: <test or behaviour>
+Stay inside: <folder>
+First give me your plan in at most 6 bullets and wait.
+```
+
+Read the plan. Ask "why" about anything unclear before you say OK.
+
+**End of a session / tokens running out:**
+
+```
+Stop here. Update docs/STATUS.md: done, half-done, exact next step,
+failing tests and why. Then commit as "wip: <task>".
+```
+
+**Switching tools:** make sure the `wip:` commit exists (if not: `git add -A; git commit -m "wip: <task>"`),
+open the other tool in the same folder, paste the same start prompt. Never run two tools at once.
+Squash the `wip:` commits when merging.
+
+**Keep AI code clean:** tests first for logic; after it works ask "explain this diff as if to an
+interviewer and list what could break"; if answers drift, start a fresh session.
+
+---
+
+## 4. The daily loop
+
+1. Pick the top task from "Next" in `docs/STATUS.md`.
+2. `git switch main; git pull; git switch -c feat/<task>`.
+3. Start prompt → approve plan.
+4. AI writes tests first, then code.
+5. You run `task test`, `task lint`, and try it.
+6. Read the diff in VS Code Source Control; ask for the interviewer explanation.
+7. Commit, push, open a pull request on GitHub.
+8. CI green → "Squash and merge".
+9. CI deploys to the VM (once Step 0 deploy is set up); smoke test passes or it rolls back.
+10. Check the live site; update `docs/STATUS.md`.
+
+Branch names: `feat/`, `fix/`, `chore/`, `docs/`. Commit messages: `feat: ...`, `fix: ...`, `chore: ...`.
+Turn on branch protection for `main` in GitHub settings: require the `ci` check to pass before merging.
+
+---
+
+## 5. Local development (Windows 11)
+
+Everything runs natively on Windows. Docker only runs Kafka, Postgres and Redis (and badsite later).
+
+| Command | Does |
+| --- | --- |
+| `task up` | start Kafka + Postgres + Redis, wait until healthy |
+| `task ps` | show containers |
+| `task down` | stop containers (data kept) |
+| `task api` | run the api with live reload (air) on http://127.0.0.1:8090 |
+| `task test` | all tests (same as CI) |
+| `task lint` | static checks (same as CI) |
+
+- Start Docker Desktop before `task up`; quit it when not coding (it holds memory).
+- npm workspaces for TypeScript packages. Never `npm -g`, never global installs from AI tools.
+- Laptop is x86_64, VM is arm64: production images are built only by CI.
+- Repo lives in `C:\Users\tarun\projects\siteCard` (outside OneDrive).
+
+---
+
+## 6. Deploying
+
+Frontend → Vercel (auto deploy, preview per PR). Backend → the Oracle VM as Docker Compose project
+`sitecard` in `/opt/sitecard`, behind the existing nginx and Cloudflare. CI deploys every green
+merge to `main`.
+
+**VM facts (checked):** aarch64, 2 CPU, 11 GiB RAM (~9 GiB free), 2 GiB swap, 68 GB disk free,
+Docker 29.8, Compose v5.6, nginx 1.24. Ports in use: 22, 80, 443, 3000, 3001, 3389, 6333, 8000.
+**Sitecard api uses 127.0.0.1:8090.**
+
+**Memory limits per container** (total ≈ 4 GB of ~9 GB free): api 128M, worker-fast 128M,
+aggregator 128M, ai-reporter 192M, worker-browser 1.5G, egress proxy 64M, Kafka 1G (heap 512M),
+Postgres 512M, Redis 256M.
+
+**Isolation:** network `internal` (`internal: true`, no internet) for all services + Kafka + Postgres + Redis;
+network `egress` only for api, worker-fast, ai-reporter, proxy. worker-browser is on `internal` only,
+so the proxy is its only way out. Only api publishes a port. Docker cleanup filters by label
+`project=sitecard` so other projects are never touched.
+
+### One-time VM setup (by hand, before the first deploy)
+
+Check first, change second. Nothing here touches other projects.
+
+1. Deploy user and folder:
+   ```bash
+   id deploy || sudo adduser --disabled-password --gecos "" deploy
+   sudo usermod -aG docker deploy
+   sudo mkdir -p /opt/sitecard/env && sudo chown -R deploy:deploy /opt/sitecard && sudo chmod 700 /opt/sitecard/env
+   ```
+2. CI's SSH key, allowed to run only the deploy script. On the laptop: `ssh-keygen -t ed25519 -f $HOME\.ssh\sitecard_deploy` (press Enter twice for no passphrase).
+   On the VM, one line in `/home/deploy/.ssh/authorized_keys`:
+   `command="/opt/sitecard/deploy.sh",no-port-forwarding,no-pty,no-agent-forwarding ssh-ed25519 AAAA... ci-deploy`
+   Put the private key in GitHub → Settings → Secrets → `DEPLOY_SSH_KEY`.
+3. Env files in `/opt/sitecard/env/`, mode 600, one per service. The LLM key goes only in `ai-reporter.env`.
+   Passwords: `openssl rand -base64 32`.
+4. Cloudflare: `A` record `api` → VM IP, proxied; SSL mode Full (strict); Origin Certificate saved as
+   `/etc/ssl/cloudflare/origin.pem` + `origin.key` (key mode 600).
+5. nginx: add the server block below as `/etc/nginx/sites-available/sitecard-api`, link it, then
+   `sudo nginx -t && sudo systemctl reload nginx` (`-t` checks first, so other sites can't break).
+6. Nothing new to open in the firewall (80/443 already open).
+7. After the first deploy: `curl https://api.<domain>/healthz` → `ok`.
+
+```nginx
+server {
+  listen 443 ssl;
+  server_name api.<domain>;
+  ssl_certificate     /etc/ssl/cloudflare/origin.pem;
+  ssl_certificate_key /etc/ssl/cloudflare/origin.key;
+  # allow only Cloudflare IP ranges here (include a generated allow-list file)
+
+  location / {
+    proxy_pass http://127.0.0.1:8090;
+    proxy_set_header Host $host;
+    proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;
+  }
+
+  location ~ ^/v1/scans/[^/]+/events$ {   # SSE progress
+    proxy_pass http://127.0.0.1:8090;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+    proxy_read_timeout 120s;
+  }
+}
+```
+
+### How a deploy works (`/opt/sitecard/deploy.sh <sha>`)
+
+1. Validate the SHA. 2. Download `deploy/compose.prod.yaml` for that SHA from GitHub.
+3. `docker compose pull`. 4. Run DB migrations. 5. `docker compose up -d --wait` (waits for health checks).
+6. On success, append `<time> <sha> ok` to `deploys.log`; on failure, redeploy the last `ok` SHA and exit 1.
+
+**Migration rule:** every migration must work with both the new and previous code (add first, use next
+deploy, remove later), so rollbacks never break.
+
+### Secrets
+
+| Secret | Lives in | Never in |
+| --- | --- | --- |
+| LLM key (prod) | `/opt/sitecard/env/ai-reporter.env` | git, images, frontend, logs, other containers |
+| LLM key (dev) | `.env.local` (gitignored), separate key, low spend limit | git |
+| LLM key (CI evals) | GitHub Actions secret, third key, low limit | fork PRs |
+| DB / Redis passwords | per-service env files on VM | git |
+| Deploy SSH key | GitHub Actions secret | anywhere else |
+
+Never paste secrets into an AI chat. Never give an AI tool SSH access to the VM.
+
+### Commands you'll use on the VM
+
+| Need | Command |
+| --- | --- |
+| What's running | `cd /opt/sitecard && docker compose -f compose.prod.yaml ps` |
+| Logs | `docker compose -f compose.prod.yaml logs -f --tail=100 api` |
+| Deploy history | `cat /opt/sitecard/deploys.log` |
+| Roll back | `sudo -u deploy /opt/sitecard/deploy.sh <older-sha>` |
+| Free memory | `docker compose -f compose.prod.yaml stop worker-browser` |
+| Resource use | `docker stats --no-stream` |
+| Frontend rollback | Vercel → Deployments → previous → Promote |
+
+---
+
+## 7. When something breaks
+
+Follow the trail: `scan_id` in the UI → trace in Grafana → log line → code.
+
+| Symptom | Check | Fix |
+| --- | --- | --- |
+| 502 / Cloudflare error | `curl -s 127.0.0.1:8090/healthz`; `docker compose ps`; `sudo tail /var/log/nginx/error.log` | restart api; roll back if just deployed |
+| Scans stuck "running" | consumer lag: `docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --all-groups`; worker logs | restart worker; check `*.dlq` topics |
+| Kafka won't start / disk | `docker compose logs kafka`; `df -h` | check retention settings; free disk |
+| Progress arrives all at once | response headers on events URL | `proxy_buffering off`; heartbeat |
+| Deploy failed | Actions log; `deploys.log` | auto-rollback ran; fix forward in a PR |
+| VM slow / other projects hit | `docker stats --no-stream` | stop worker-browser; lower limits |
+| Disk full | `df -h`; `docker system df` | `docker image prune -af --filter label=project=sitecard` |
+| No AI fix list | ai-reporter logs; provider dashboard | fallback should show; check key/budget/breaker |
+| Report wrong | scan same URL locally | reproduce in badsite, failing test, fix |
+| Works locally, fails in CI | CI log (CI is arm64) | test in an arm64 container; pin versions |
+
+After a real incident, 5 lines in `docs/incidents.md`: what, impact, cause, fix, prevention.
+
+---
+
+## 8. When AI can't help
+
+1. Make the task smaller ("make this one test pass").
+2. Give the exact error + file + what you tried; ask "explain why", not "fix it".
+3. Fresh session or the other tool, with only the start prompt and the error.
+4. Read the official docs or the library source.
+5. Reproduce it alone in 20 lines or one badsite page.
+6. After 45 min stuck, ask a human or bring it to Claude chat with the minimal repro.
+7. Write down what broke and why in `STATUS.md` or an ADR.
+
+Always yours, never the AI's: the VM, DNS/Cloudflare, secrets, merging, and deciding what "correct" means.
