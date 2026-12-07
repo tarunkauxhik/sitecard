@@ -43,7 +43,7 @@ func TestCORS(t *testing.T) {
 				req.Header.Set("Access-Control-Request-Headers", "content-type")
 			}
 			rec := httptest.NewRecorder()
-			NewRouter(nil, nil, nil, tc.origins).ServeHTTP(rec, req)
+			NewRouter(nil, nil, nil, tc.origins, nil, false).ServeHTTP(rec, req)
 
 			h := rec.Header()
 			if rec.Code != tc.wantStatus {

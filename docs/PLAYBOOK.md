@@ -117,6 +117,8 @@ Set `DATABASE_URL` and `KAFKA_BROKERS` in PowerShell using the values in `.env.e
 `task migrate` before `task api`. The relay starts when both variables are set. Start `task kafka:tail`
 before submitting a scan to watch it reach Kafka. Set `BLOCKED_IPS` to a comma-separated list of
 IP addresses to block in addition to the built-in policy.
+Set `$env:REDIS_URL = 'redis://127.0.0.1:6379/0'` before `task api` to use the local Redis
+instance for rate limits. The local API uses the connection's address by default.
 
 To try the web app against the local api, start the api with
 `$env:ALLOWED_ORIGINS = 'http://localhost:3000'` (also run `task worker-fast` and `task aggregator`),
@@ -134,19 +136,21 @@ $env:DATABASE_URL = $env:TEST_DATABASE_URL
 task migrate
 $env:DATABASE_URL = $sitecardDevURL
 $env:TEST_KAFKA_BROKERS = '127.0.0.1:9092'
+$env:TEST_REDIS_URL = 'redis://127.0.0.1:6379/0'
 task test
 ```
 
 The Kafka adapter test runs when `TEST_KAFKA_BROKERS` is set and creates a temporary topic.
 CI starts the Kafka service from the same Compose file and waits for it to be healthy. The
 adapter uses franz-go (`kgo`) for acknowledged Kafka publishing and `kadm` for test topic setup.
+The Redis integration tests run when `TEST_REDIS_URL` is set. CI provides a Redis service.
 
 ---
 
 ## 6. Deploying
 
 Sitecard runs on the Oracle VM as Docker Compose project `sitecard` in `/opt/sitecard`, behind
-nginx and Cloudflare: `api`, `worker-fast`, `aggregator`, `postgres` and `kafka`, all from
+nginx and Cloudflare: `api`, `worker-fast`, `aggregator`, `postgres`, `kafka` and `redis`, all from
 `deploy/compose.prod.yaml`. `https://api.viratkohli.tech/healthz` returns `ok`. Every merge to
 `main` triggers CI. After checks pass, CI publishes three ARM64 images to GHCR (`sitecard-api`,
 `sitecard-worker-fast`, `sitecard-aggregator`) with the full commit SHA as their tag and deploys that
@@ -155,10 +159,10 @@ SHA over SSH. GitHub Actions and the VM serialize deployments. The frontend depl
 
 **VM facts (checked):** aarch64, 2 CPU, 11 GiB RAM (~9 GiB free), 2 GiB swap, 68 GB disk free,
 Docker 29.8, Compose v5.6, nginx 1.24. Ports in use: 22, 80, 443, 3000, 3001, 3389, 6333, 8000.
-Memory limits: `api`, `worker-fast` and `aggregator` 128 MB each, `postgres` 512 MB, `kafka` 1 GB
-(about 1.9 GB in total). Every container has a read-only root filesystem (tmpfs where it must write),
+Memory limits are 128 MB each for `api`, `worker-fast` and `aggregator`, 512 MB for `postgres`, 1 GB
+for `kafka` and 256 MB for `redis` (about 2.1 GB in total). Every container has a read-only root filesystem (tmpfs where it must write),
 `no-new-privileges`, the `project=sitecard` label, and a healthcheck. Only the API publishes a port,
-`127.0.0.1:8090`. All five containers share the `internal` network, which has no internet access;
+`127.0.0.1:8090`. All six containers share the `internal` network, which has no internet access;
 only `api` (DNS checks) and `worker-fast` (fetching scanned sites) also join `egress`. Postgres and
 Kafka keep data in the named volumes `sitecard_pgdata` and `sitecard_kafkadata`. Never remove them.
 Scope any Docker cleanup to the `project=sitecard` label.
@@ -232,6 +236,51 @@ ALLOWED_ORIGINS=https://viratkohli.tech,https://www.viratkohli.tech
    `deploy` before merging the change that needs it. The deploy after the merge recreates `api`
    with a new image, and the new container reads the line.
 
+8. Before merging `feat/rate-limit`, verify that the API nginx site still includes the
+   Cloudflare-only allowlist and proxies to `127.0.0.1:8090` with `CF-Connecting-IP` passed through.
+   Copy the updated `deploy/deploy.sh` to the VM, then install it as `/opt/sitecard/deploy.sh` with
+   owner `deploy`, group `deploy` and mode `0755`. If you copy it to `~/sitecard-deploy.sh` as
+   `ubuntu`, run:
+
+   ```bash
+   sudo install -o deploy -g deploy -m 0755 "$HOME/sitecard-deploy.sh" /opt/sitecard/deploy.sh
+   ```
+
+   Run these commands as `ubuntu` to create `redis.env` and append the two settings to the existing
+   `api.env`. On a fresh VM, create `api.env` in step 7 first. The commands keep existing settings
+   and stop if either Redis setting conflicts with a value already present.
+
+   ```bash
+   sudo -u deploy bash <<'BASH'
+   set -euo pipefail -o noclobber
+   umask 077
+   cd /opt/sitecard/env
+   [[ -f api.env && -O api.env ]]
+   if [[ ! -e redis.env ]]; then
+     pw=$(openssl rand -hex 32)
+     printf 'REDIS_PASSWORD=%s\n' "$pw" > redis.env
+   fi
+   [[ -f redis.env && -O redis.env ]]
+   chmod 600 redis.env api.env
+   pw=$(sed -n 's/^REDIS_PASSWORD=//p' redis.env)
+   [[ $pw =~ ^[0-9a-fA-F]{64}$ ]]
+   url="REDIS_URL=redis://:$pw@redis:6379/0"
+   trust='TRUST_CF_CONNECTING_IP=true'
+   existing_url=$(grep '^REDIS_URL=' api.env || true)
+   existing_trust=$(grep '^TRUST_CF_CONNECTING_IP=' api.env || true)
+   if [[ ( -n $existing_url && $existing_url != "$url" ) ||
+         ( -n $existing_trust && $existing_trust != "$trust" ) ]]; then
+     printf 'Conflicting Redis or Cloudflare setting in api.env.\n' >&2
+     exit 1
+   fi
+   if [[ -z $existing_url ]]; then printf '\n%s\n' "$url" >> api.env; fi
+   if [[ -z $existing_trust ]]; then printf '\n%s\n' "$trust" >> api.env; fi
+   BASH
+   sudo ls -l /opt/sitecard/env/{api,redis}.env
+   ```
+
+   Both files must show `-rw------- deploy deploy`. The merge deploy starts Redis with the new release.
+
 From the laptop, run `curl.exe -fsS https://api.viratkohli.tech/healthz` to check for `ok`.
 
 ### Frontend on Vercel
@@ -258,11 +307,11 @@ production.
 1. The forced SSH command supplies `SSH_ORIGINAL_COMMAND`. For a manual run, pass the SHA to
    `/opt/sitecard/deploy.sh <sha>`. The script accepts a 40-character hexadecimal commit SHA.
 2. Download `deploy/compose.prod.yaml` from that commit. Check that it renders with the env files,
-   that its services are exactly `aggregator api kafka postgres worker-fast`, and that all three
+   that its services are exactly `aggregator api kafka postgres redis worker-fast`, and that all three
    Sitecard images carry the SHA. Save it as `releases/<sha>.yaml` and pull its images with
    `docker compose -p sitecard`.
 3. Check the `project=sitecard` label on existing containers in the Compose project. Start
-   `postgres` and `kafka` and wait until they are healthy (Kafka creates its topics on start).
+   `postgres`, `kafka` and `redis` and wait until they are healthy (Kafka creates its topics on start).
    Apply migrations with a one-off `docker compose run --rm --entrypoint /migrate api`. Start
    `api`, `worker-fast` and `aggregator` with `up -d --wait`, then verify `/healthz` on the VM
    loopback address.
@@ -296,7 +345,7 @@ Never paste secrets into an AI chat. Never give an AI tool SSH access to the VM.
 | Need | Command |
 | --- | --- |
 | What's running | `docker ps --filter label=project=sitecard` |
-| Logs of one service | `docker logs --tail=100 -f sitecard-<service>-1` (`api`, `worker-fast`, `aggregator`, `postgres`, `kafka`) |
+| Logs of one service | `docker logs --tail=100 -f sitecard-<service>-1` (`api`, `worker-fast`, `aggregator`, `postgres`, `kafka`, `redis`) |
 | Kafka topics | `docker exec -e KAFKA_HEAP_OPTS=-Xmx128m sitecard-kafka-1 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list` |
 | Consumer lag | `docker exec -e KAFKA_HEAP_OPTS=-Xmx128m sitecard-kafka-1 /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --all-groups` (`LAG` column per partition) |
 | Recent scans | `docker exec sitecard-postgres-1 psql -U sitecard -d sitecard -c 'SELECT id, status, requested_at FROM scans ORDER BY requested_at DESC LIMIT 10'` |

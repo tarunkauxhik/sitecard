@@ -49,8 +49,13 @@ export class ApiError extends Error {
 }
 
 // errorMessage turns an api error body into the text shown under the form.
-export function errorMessage(status: number, body: unknown): string {
-  if (status === 429) return NETWORK_MESSAGE;
+export function errorMessage(status: number, body: unknown, retryAfter: string | null = null): string {
+  if (status === 429) {
+    if (retryAfter && /^[1-9]\d*$/.test(retryAfter)) {
+      return `Too many scans. Try again in ${retryAfter} seconds.`;
+    }
+    return NETWORK_MESSAGE;
+  }
   const err = (body as { error?: { code?: unknown; message?: unknown } } | null)?.error;
   const code = typeof err?.code === "string" ? err.code : "";
   const message = typeof err?.message === "string" ? err.message : "";
@@ -73,7 +78,7 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
   const body: unknown = await res.json().catch(() => null);
   if (!res.ok) {
     const code = (body as { error?: { code?: string } } | null)?.error?.code ?? `http_${res.status}`;
-    throw new ApiError(code, errorMessage(res.status, body));
+    throw new ApiError(code, errorMessage(res.status, body, res.headers.get("Retry-After")));
   }
   return body;
 }

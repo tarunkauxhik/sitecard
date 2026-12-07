@@ -1,6 +1,6 @@
 # Status
 
-Step 0 (foundations) is complete. Step 1 (walking skeleton) is in progress. See `PLAN.md` section 11.
+Steps 0 and 1 are complete. Step 2 is in progress. See `PLAN.md` section 11.
 
 The Step 0 API is live at `https://api.viratkohli.tech/healthz` and returns `ok`.
 
@@ -48,7 +48,7 @@ Done:
   `compose run --rm`, starts the apps, and checks `/healthz`. Secrets come from
   `/opt/sitecard/env/*.env` (see `deploy/env.example` and `PLAYBOOK.md` section 6).
 
-- Step 1 task 6 (plain web report) is implemented on `feat/web-report`, not merged yet.
+- Step 1 task 6 (plain web report) is merged (#13).
   The api sends CORS headers on `/v1/scans*` only, for exact origins in `ALLOWED_ORIGINS`
   (unset = no CORS headers), and answers preflight `OPTIONS` with 204. `web/` is Next.js 16.5
   (App Router, TypeScript, Tailwind 4, no UI library) on Node 24. `/` posts the URL and shows the
@@ -59,12 +59,17 @@ Done:
   Permissions-Policy on every route. vitest covers grouping, evidence text and error messages. CI has a `web`
   job (lint, test, build). `task web` runs the dev server; `task test` and `task lint` include web.
 
+- Step 2 task 1 is implemented on `feat/rate-limit`. The API checks the client IP and fixed-window
+  rate limits before reading scan bodies or calling DNS or Postgres. Redis enforces the per-IP and
+  global caps. The API falls back to local counters during Redis outages. Browsers can read the
+  `Retry-After` header on 429 responses, and the web app displays the wait in seconds.
+
 Next:
 
-1. Before merging `feat/web-report`: add `ALLOWED_ORIGINS` to the VM `api.env` (PLAYBOOK
-   section 6, VM setup step 7). Create the Vercel project (PLAYBOOK "Frontend on Vercel"). Merge,
-   then scan from https://viratkohli.tech.
-2. Step 1 continues per PLAN section 11.
+1. Before merging `feat/rate-limit`, verify the nginx Cloudflare-only path, install the updated
+   `deploy.sh`, create `redis.env`, and add `REDIS_URL` and `TRUST_CF_CONNECTING_IP=true` to `api.env`.
+   Follow `PLAYBOOK.md` section 6, VM setup step 8.
+2. Continue Step 2 with DNS/TLS and tech checks per `PLAN.md` section 11.
 
 Open problems:
 
@@ -73,10 +78,10 @@ Open problems:
 - The worker heartbeat proves the process is alive, not that Kafka polling makes progress.
 - Kafka and Postgres images are pinned by tag, not digest.
 - Vercel preview deployments (`*.vercel.app`) are not in `ALLOWED_ORIGINS`, so they cannot start
-  scans. There is no api rate limit yet; only Cloudflare returns 429.
+  scans.
 
-Last session (2026-12-07): `feat/web-report`. With the local stack and
-`ALLOWED_ORIGINS=http://localhost:3000`, `localhost` showed the blocked-host message inline and
-`github.com` reached `done` in the browser with 1 info and 6 pass findings. `task test`,
-`task lint` and `npm run build` pass. After adding the security headers, `github.com` scanned
-with no CSP violations on both `next dev` and `next start`.
+Last session (2026-12-07), `feat/rate-limit`. `task test` with real Redis, `task lint`,
+`bash deploy/deploy_test.sh`, and the web production build passed. The local API accepted five POSTs
+and returned 429 with `Retry-After: 60` and CORS on the sixth. Redis recorded five admissions and
+Postgres stored five scans. The production Redis Compose service passed its healthcheck and required
+authentication in an isolated local Docker project.

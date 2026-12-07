@@ -310,8 +310,23 @@ and fragment during URL normalization.
 | Supply chain | lockfiles, Dependabot, Trivy, minimal non-root images | CI |
 | Ethics | passive checks only, opt-out list, aggregate-only publishing, private disclosure (CERT-In for govt sites) | review |
 
-Client IP comes only from `CF-Connecting-IP`, and nginx accepts the API only from Cloudflare IPs,
-otherwise rate limits can be bypassed with a fake header.
+In production, nginx accepts only Cloudflare traffic and proxies to the API's loopback binding.
+With `TRUST_CF_CONNECTING_IP=true`, the API requires one valid `CF-Connecting-IP` value and returns
+400 for a missing or invalid value. With trust disabled, the API uses the peer address from the
+connection. `X-Forwarded-For` is ignored. IPv4 has one quota per address and IPv6 has one per `/64`.
+
+Before reading a request body or calling DNS or Postgres, the API allows up to 5 scan POSTs per
+minute and 30 per hour per client, with 300 per hour across all clients. The scan status route
+allows 120 GET or HEAD requests per minute per client. Redis checks the applicable quotas and
+increments the counters with expiry in one Lua script. Denied requests leave the counters alone,
+and 429 responses give the time until the last exhausted window expires in `Retry-After`.
+
+A fixed window starts with its first admitted request and stores one counter with an expiry.
+Requests can burst around the reset. A sliding window smooths that boundary at the cost of
+keeping request timestamps or maintaining additional counters. Redis calls have a 100 ms budget.
+On failure, the API warns and enforces the same limits from its local counters, which track recent
+admissions by that process. The outage counters stay local and Redis resumes using its own counters
+on recovery. The API uses go-redis/v9 for authenticated connections and atomic script calls.
 
 ---
 

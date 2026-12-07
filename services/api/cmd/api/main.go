@@ -18,6 +18,7 @@ import (
 	"github.com/tarunkauxhik/sitecard/internal/db"
 	"github.com/tarunkauxhik/sitecard/internal/netguard"
 	"github.com/tarunkauxhik/sitecard/internal/outbox"
+	"github.com/tarunkauxhik/sitecard/internal/ratelimit"
 	"github.com/tarunkauxhik/sitecard/services/api/internal/httpapi"
 )
 
@@ -35,6 +36,14 @@ func main() {
 		os.Exit(1)
 	}
 	guard := netguard.New(netguard.Config{Blocklist: blockedIPs})
+	limits, err := ratelimit.New(os.Getenv("REDIS_URL"), logger)
+	if err != nil {
+		logger.Error("configure API rate limiter", "err", err)
+		os.Exit(1)
+	}
+	defer limits.Close()
+	trustCF := os.Getenv("TRUST_CF_CONNECTING_IP") == "true"
+	allowedOrigins := httpapi.ParseAllowedOrigins(os.Getenv("ALLOWED_ORIGINS"))
 
 	// Stop cleanly on Ctrl+C or SIGTERM (docker stop), finishing in-flight requests.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -60,7 +69,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           httpapi.NewRouter(scanStore, guard, logger, httpapi.ParseAllowedOrigins(os.Getenv("ALLOWED_ORIGINS"))),
+		Handler:           httpapi.NewRouter(scanStore, guard, logger, allowedOrigins, limits, trustCF),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second, // revisit when SSE progress is added
