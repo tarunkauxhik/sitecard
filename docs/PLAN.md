@@ -120,7 +120,7 @@ flowchart LR
   WF -->|scan.results| AG[aggregator]
   WB -->|scan.results| AG
   AG --> PG
-  AG -->|scan.completed| AI[ai-reporter] --> LLM[LLM API]
+  API -->|scan.completed| AI[ai-reporter] --> LLM[LLM API]
 ```
 
 | Service | Lang | Job | Why separate |
@@ -156,26 +156,36 @@ sequenceDiagram
   O->>K: publish pending tasks → scan.tasks.fast, scan.tasks.browser
   K->>W: consume task, run checks
   W->>K: produce scan.results, then commit offset
-  K->>G: consume results, upsert, commit offset
+  K->>G: consume results
+  G->>G: save findings and finalize in Postgres before committing offset
   G->>R: publish progress (pub/sub)
   A-->>B: SSE progress events
-  G->>K: produce scan.completed (all checks or deadline)
+  G->>O: save scan.completed in outbox (all checks or deadline)
+  O->>K: publish scan.completed
   K->>AI: consume, call LLM, validate
   A-->>B: SSE report.ready
 ```
 
 Key rules:
-- **Outbox pattern:** the scan row and its tasks are never saved separately.
+- **Outbox pattern:** each new scan and its task commit together. Each terminal status and its
+  `scan.completed` outbox row commit together.
 - **Outbox delivery:** the relay marks a batch published after Kafka acknowledges every row. A crash
   after an acknowledgment and before the Postgres commit leaves the row pending. The relay can
   publish it again, so consumers must be idempotent even with Kafka producer idempotence enabled.
-- **At-least-once + idempotency:** results are upserted on `(scan_id, check)`, so redelivery is harmless.
+- **At-least-once + idempotency:** the aggregator locks the scan row and inserts each
+  `(scan_id, check)` once. It ignores duplicate deliveries and results for terminal scans.
+- **Completion:** fast scans expect `headers` in Step 1. Once all expected checks arrive, the scan
+  is `done` if all succeeded, `partial` if some succeeded, and `failed` if none succeeded.
+  `GET /v1/scans/{id}` includes the stored results in `checks`.
 - **Coalescing:** `SET inflight:{domain} {scan_id} NX EX 60`; a second caller joins the running scan.
-- **Deadline:** 30 s per scan; missing checks become "not available", never a blank page.
+- **Deadline:** scans have 30 s. Every 5 s, the aggregator takes unlocked queued or running scans
+  whose deadline passed more than 2 s ago. It marks them `partial` if any check succeeded or
+  `failed` otherwise. The report can show missing checks as unavailable.
 - **At-least-once:** consumers commit offsets only after their work is saved. A crash means the
   message is delivered again after the group rebalances, which idempotency makes harmless.
-- **Poison messages:** invalid fast tasks go straight to `scan.tasks.fast.dlq`. The Go consumer
-  commits the task after Kafka acknowledges its result or DLQ record.
+- **Poison messages:** invalid fast tasks go straight to `scan.tasks.fast.dlq`. Invalid results and
+  results for unknown scan IDs go straight to `scan.results.dlq`. The Go consumer commits the offset
+  after the handler succeeds or Kafka acknowledges the DLQ record.
 
 ### Kafka topics
 
@@ -185,7 +195,7 @@ Key rules:
 | `scan.tasks.browser` | scan_id | 3 | api (outbox relay) | `worker-browser` |
 | `scan.tasks.bulk` | scan_id | 1 | bulk scan script | `worker-browser` (paused while user tasks wait) |
 | `scan.results` | scan_id | 3 | both workers | `aggregator` |
-| `scan.completed` | scan_id | 3 | aggregator | `ai-reporter` |
+| `scan.completed` | scan_id | 3 | api (outbox relay) | `ai-reporter` |
 | `<topic>.dlq` | original | 1 | any consumer | none (`task replay-dlq`) |
 
 - Keying by `scan_id` keeps every message of one scan in one partition, in order.
@@ -231,16 +241,21 @@ and fragment during URL normalization.
 | `error` | string, optional | |
 | `findings[]` | `{id, severity, title, evidence?}` | severity: critical, warning, info, pass; id stable, e.g. `headers.hsts_missing` |
 
+**Completed** (topic `scan.completed`) carries `version` (1), `scan_id` (UUID), `status`
+(`done`, `partial`, or `failed`), and `completed_at` (date-time).
+
 ### Data model (Postgres)
 
 | Table | Key columns |
 | --- | --- |
 | `sites` | id, domain (unique), sector, first_seen |
 | `scans` | id, site_id, status, trigger (user/api/bulk), requested_at, completed_at, deadline_at |
-| `findings` | scan_id + check (unique), status, payload JSONB, duration_ms |
+| `findings` | scan_id (FK to scans) + check (unique), status, payload JSONB (findings and error), duration_ms, received_at |
 | `reports` | scan_id, scores JSONB, ai_report JSONB, model, prompt_version, findings_hash, score_version |
 | `outbox` | id, topic, key, payload, created_at, published_at |
 | `api_keys` | id, user_id, hashed_key, created_at, revoked_at |
+
+`scans (site_id, requested_at DESC)` supports finding recent scans for a site.
 
 ### Caching
 
@@ -254,10 +269,12 @@ and fragment during URL normalization.
 | AI report cache | fix list by findings hash | until prompt version changes | same findings → no new LLM call |
 
 ### Failure handling
-- Timeouts: 10 s per fast check, 25 s Lighthouse, 30 s per scan → partial report.
+- Timeouts are 10 s per fast check, 25 s for Lighthouse, and 30 s per scan. A scan with a
+  missing result completes through the deadline sweeper.
 - The Go Kafka consumer retries handler failures after 100 ms, 400 ms, and 1.6 s, then writes to
   `<topic>.dlq` with an `error` header. It holds rebalances during processing and commits only
-  finished work when partitions are revoked.
+  finished work when partitions are revoked. It logs poll errors and retries polling after 1 s
+  while the client is open and the context is active.
 - The headers check uses the final HTTP response. HTTP 5xx responses produce a `failed` result
   with the header findings. Fetch errors produce `failed`, `timeout`, or `blocked` results.
   A publish failure goes through the consumer's retries.

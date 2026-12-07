@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -58,29 +59,34 @@ func (c *Consumer) Consume(ctx context.Context, topic, group string, handler fun
 
 	for ctx.Err() == nil {
 		fetches := client.PollRecords(ctx, 1)
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || fetches.IsClientClosed() {
 			return nil
 		}
-		if err := fetches.Err(); err != nil {
-			return fmt.Errorf("poll Kafka records: %w", err)
+		pollErr := fetches.Err()
+		if pollErr != nil {
+			slog.WarnContext(ctx, "poll Kafka records", "topic", topic, "group", group, "err", pollErr)
 		}
-		records := fetches.Records()
-		if len(records) == 0 {
-			client.AllowRebalance()
-			continue
+		// A fetch can include a record from one partition and an error from another.
+		for _, record := range fetches.Records() {
+			// Cancellation stops the poll loop. The active record keeps its own I/O deadlines.
+			workCtx := context.WithoutCancel(ctx)
+			if err := handleRecord(workCtx, client, record, handler); err != nil {
+				return err
+			}
+			pending = record
+			if err := commitRecord(workCtx, client, pending); err != nil {
+				return fmt.Errorf("commit Kafka record: %w", err)
+			}
+			pending = nil
 		}
-		record := records[0]
-		// Cancellation stops the poll loop. The active record keeps its own I/O deadlines.
-		workCtx := context.WithoutCancel(ctx)
-		if err := handleRecord(workCtx, client, record, handler); err != nil {
-			return err
-		}
-		pending = record
-		if err := commitRecord(workCtx, client, pending); err != nil {
-			return fmt.Errorf("commit Kafka record: %w", err)
-		}
-		pending = nil
 		client.AllowRebalance()
+		if pollErr != nil {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(time.Second):
+			}
+		}
 	}
 	return nil
 }

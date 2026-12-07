@@ -137,13 +137,17 @@ func (h scanHandler) get(w http.ResponseWriter, r *http.Request) {
 		completed := scan.CompletedAt.UTC()
 		scan.CompletedAt = &completed
 	}
+	if scan.Checks == nil {
+		scan.Checks = []db.CheckResult{}
+	}
 	writeJSON(w, http.StatusOK, struct {
-		ID          string     `json:"scan_id"`
-		URL         string     `json:"url"`
-		Status      string     `json:"status"`
-		RequestedAt time.Time  `json:"requested_at"`
-		CompletedAt *time.Time `json:"completed_at"`
-	}{scan.ID, scan.URL, scan.Status, scan.RequestedAt.UTC(), scan.CompletedAt})
+		ID          string           `json:"scan_id"`
+		URL         string           `json:"url"`
+		Status      string           `json:"status"`
+		RequestedAt time.Time        `json:"requested_at"`
+		CompletedAt *time.Time       `json:"completed_at"`
+		Checks      []db.CheckResult `json:"checks"`
+	}{scan.ID, scan.URL, scan.Status, scan.RequestedAt.UTC(), scan.CompletedAt, scan.Checks})
 }
 
 func newScanID() string {

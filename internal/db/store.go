@@ -24,6 +24,7 @@ type Scan struct {
 	RequestedAt time.Time
 	CompletedAt *time.Time
 	DeadlineAt  time.Time
+	Checks      []CheckResult
 }
 
 type Store struct {
@@ -77,8 +78,12 @@ func (s *Store) GetScan(ctx context.Context, id string) (Scan, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	var scan Scan
-	err := s.pool.QueryRow(ctx, `SELECT id, url, status, requested_at, completed_at
-		FROM scans WHERE id = $1::text::uuid`, id).Scan(&scan.ID, &scan.URL, &scan.Status, &scan.RequestedAt, &scan.CompletedAt)
+	err := s.pool.QueryRow(ctx, `SELECT id, url, status, requested_at, completed_at,
+		COALESCE((SELECT jsonb_agg(jsonb_build_object(
+			'check', "check", 'status', status, 'duration_ms', duration_ms,
+			'error', payload->'error', 'findings', payload->'findings'
+		) ORDER BY "check") FROM findings WHERE scan_id = scans.id), '[]'::jsonb)
+		FROM scans WHERE id = $1::text::uuid`, id).Scan(&scan.ID, &scan.URL, &scan.Status, &scan.RequestedAt, &scan.CompletedAt, &scan.Checks)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Scan{}, ErrScanNotFound
 	}

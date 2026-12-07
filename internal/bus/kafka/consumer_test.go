@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"testing"
@@ -14,6 +15,65 @@ import (
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
+
+func TestConsumerRetriesPollErrors(t *testing.T) {
+	brokers := os.Getenv("TEST_KAFKA_BROKERS")
+	if brokers == "" {
+		t.Skip("TEST_KAFKA_BROKERS is unset")
+	}
+	consumer, err := NewConsumer(brokers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := make(pollLog, 8)
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		group := "sitecard-poll-test-" + strings.ToLower(rand.Text())
+		done <- consumer.Consume(ctx, "invalid/topic", group, func(context.Context, bus.Message) error {
+			return errors.New("unexpected record from an invalid topic")
+		})
+	}()
+	var first time.Time
+	for range 2 {
+		select {
+		case logged := <-logs:
+			if !first.IsZero() && logged.Sub(first) < time.Second {
+				t.Fatalf("retried the poll after %v, want at least one second", logged.Sub(first))
+			}
+			first = logged
+		case err := <-done:
+			t.Fatalf("consumer exited on poll error: %v", err)
+		case <-ctx.Done():
+			t.Fatal("consumer did not log and retry the poll error")
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("consumer did not stop after cancellation")
+	}
+}
+
+type pollLog chan time.Time
+
+func (log pollLog) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "poll Kafka records") {
+		select {
+		case log <- time.Now():
+		default:
+		}
+	}
+	return len(p), nil
+}
 
 func TestConsumerCommitsAfterSuccessAndBeforeHandoff(t *testing.T) {
 	ctx, brokers, topic, admin, client := consumerTestTopic(t)

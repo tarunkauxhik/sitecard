@@ -33,15 +33,18 @@ Done:
 - Step 1 task 3 is implemented locally. `task worker-fast` consumes fast tasks, checks the final
   response through netguard, and publishes a `headers` result to `scan.results`. Kafka offsets
   commit after the result or DLQ record is acknowledged. Invalid tasks go directly to the DLQ.
+- Step 1 task 4 is implemented and verified locally. Migration 00002 adds findings and the
+  recent-scans index. `task aggregator` consumes `scan.results`, stores the first result per check,
+  and finalizes scans when all checks arrive or the deadline passes. The API relay publishes
+  `scan.completed`, and `GET /v1/scans/{id}` returns the stored results in `checks`.
 
 Next:
 
-1. Verify the Go job with Postgres 16 and Kafka in GitHub CI after the repo owner pushes the changes.
-2. Implement the aggregator to consume `scan.results`, upsert the headers findings, and complete the scan.
-3. Build a plain report page and ship the end-to-end scan flow to production.
-
-Open problems: the hosted CI run with Postgres and Kafka is pending a push by the repo owner.
+1. Verify the Go job with Postgres 16 and Kafka in GitHub CI on `feat/aggregator`.
+2. Step 1 task 5: build a plain report page and ship the end-to-end scan flow to production.
 
 Last session (2026-12-07): `task test` passed with the separate `sitecard_test` database and local
-Kafka broker. `task lint` passed. A local scan of `github.com` returned HTTP 202 and produced a
-matching `headers` result with status `ok` and seven findings in `task kafka:tail TOPIC=scan.results`.
+Kafka broker. `task lint` passed. With the API, worker, and aggregator running locally,
+`github.com` finished `done` with seven headers findings. A slow endpoint finished `failed`
+with a `timeout` check in about 10 s. The sweeper also failed a queued scan with no result.
+The relay published a completion event for each scan.
