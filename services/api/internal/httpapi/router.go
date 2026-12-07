@@ -9,14 +9,18 @@ import (
 )
 
 // NewRouter returns the api's HTTP handler with all routes registered.
-func NewRouter(store ScanStore, guard *netguard.Guard, logger *slog.Logger) http.Handler {
+// allowedOrigins gets CORS on the scan routes only; nil or empty sends no CORS headers.
+func NewRouter(store ScanStore, guard *netguard.Guard, logger *slog.Logger, allowedOrigins map[string]bool) http.Handler {
 	scans := scanHandler{store: store, guard: guard, logger: logger}
+	cors := func(h http.HandlerFunc) http.HandlerFunc { return withCORS(allowedOrigins, h) }
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
-	mux.HandleFunc("POST /v1/scans", scans.post)
-	mux.HandleFunc("GET /v1/scans/{id}", scans.get)
-	mux.HandleFunc("/v1/scans", scanMethodNotAllowed("POST"))
-	mux.HandleFunc("/v1/scans/{id}", scanMethodNotAllowed("GET, HEAD"))
+	mux.HandleFunc("POST /v1/scans", cors(scans.post))
+	mux.HandleFunc("GET /v1/scans/{id}", cors(scans.get))
+	mux.HandleFunc("OPTIONS /v1/scans", cors(preflight))
+	mux.HandleFunc("OPTIONS /v1/scans/{id}", cors(preflight))
+	mux.HandleFunc("/v1/scans", cors(scanMethodNotAllowed("POST")))
+	mux.HandleFunc("/v1/scans/{id}", cors(scanMethodNotAllowed("GET, HEAD")))
 	return mux
 }
 

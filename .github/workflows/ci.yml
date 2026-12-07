@@ -59,6 +59,29 @@ jobs:
       - name: Test
         run: npm test
 
+  web:
+    runs-on: ubuntu-24.04-arm
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Test
+        run: npm test
+      - name: Build
+        env:
+          NEXT_PUBLIC_API_URL: https://api.viratkohli.tech
+        run: npm run build
+
   secrets:
     runs-on: ubuntu-latest
     steps:

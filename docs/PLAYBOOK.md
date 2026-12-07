@@ -104,8 +104,9 @@ Everything runs natively on Windows. Docker only runs Kafka, Postgres and Redis 
 | `task api` | run the api with live reload (air) on http://127.0.0.1:8090 |
 | `task migrate` | apply the embedded Postgres migrations using `DATABASE_URL` |
 | `task kafka:tail TOPIC=scan.tasks.fast` | print new messages from a local Kafka topic |
-| `task test` | run Go tests, install the locked contract dependencies, then run the contract tests |
-| `task lint` | static checks (same as CI) |
+| `task web` | run the web app (Next.js dev server) on http://localhost:3000 |
+| `task test` | run Go tests, contract tests and web unit tests (installs locked npm dependencies) |
+| `task lint` | `go vet` and the web ESLint config (same as CI) |
 
 - Start Docker Desktop before `task up`; quit it when not coding (it holds memory).
 - npm workspaces for TypeScript packages. Never `npm -g`, never global installs from AI tools.
@@ -116,6 +117,12 @@ Set `DATABASE_URL` and `KAFKA_BROKERS` in PowerShell using the values in `.env.e
 `task migrate` before `task api`. The relay starts when both variables are set. Start `task kafka:tail`
 before submitting a scan to watch it reach Kafka. Set `BLOCKED_IPS` to a comma-separated list of
 IP addresses to block in addition to the built-in policy.
+
+To try the web app against the local api, start the api with
+`$env:ALLOWED_ORIGINS = 'http://localhost:3000'` (also run `task worker-fast` and `task aggregator`),
+then run `task web`. The web app calls `http://localhost:8090` unless `NEXT_PUBLIC_API_URL` is set;
+the web Content-Security-Policy (`web/next.config.ts`) allows only that origin and the production api.
+Without `ALLOWED_ORIGINS` the api sends no CORS headers and the browser blocks every call.
 
 To run the Postgres store and relay tests, create the separate database once with
 `docker compose exec -T postgres createdb -U sitecard sitecard_test`. Then, in PowerShell:
@@ -143,8 +150,8 @@ nginx and Cloudflare: `api`, `worker-fast`, `aggregator`, `postgres` and `kafka`
 `deploy/compose.prod.yaml`. `https://api.viratkohli.tech/healthz` returns `ok`. Every merge to
 `main` triggers CI. After checks pass, CI publishes three ARM64 images to GHCR (`sitecard-api`,
 `sitecard-worker-fast`, `sitecard-aggregator`) with the full commit SHA as their tag and deploys that
-SHA over SSH. GitHub Actions and the VM serialize deployments. Frontend
-deploys and PR previews on Vercel come in a later step.
+SHA over SSH. GitHub Actions and the VM serialize deployments. The frontend deploys on Vercel
+(see "Frontend on Vercel" below).
 
 **VM facts (checked):** aarch64, 2 CPU, 11 GiB RAM (~9 GiB free), 2 GiB swap, 68 GB disk free,
 Docker 29.8, Compose v5.6, nginx 1.24. Ports in use: 22, 80, 443, 3000, 3001, 3389, 6333, 8000.
@@ -210,6 +217,7 @@ existing `multimodal-rag` site shares nginx with Sitecard.
 " "$pw" >postgres.env
    printf "DATABASE_URL=%s
 BLOCKED_IPS=%s
+ALLOWED_ORIGINS=https://viratkohli.tech,https://www.viratkohli.tech
 " "$url" "$ip" >api.env
    printf "BLOCKED_IPS=%s
 " "$ip" >worker-fast.env
@@ -220,7 +228,30 @@ BLOCKED_IPS=%s
    Each file must show `-rw------- deploy deploy`. Compose stops with `env file ... not found`
    when one is missing.
 
+   If `api.env` already exists, add the `ALLOWED_ORIGINS` line from `deploy/env.example` to it as
+   `deploy` before merging the change that needs it. The deploy after the merge recreates `api`
+   with a new image, and the new container reads the line.
+
 From the laptop, run `curl.exe -fsS https://api.viratkohli.tech/healthz` to check for `ok`.
+
+### Frontend on Vercel
+
+The Vercel project builds `web/` from this GitHub repo. Production follows `main`; every PR gets a
+preview deployment.
+
+1. Vercel → Add New → Project → import `tarunkauxhik/sitecard`.
+2. Root Directory: `web`. Framework preset: Next.js (detected). Leave the build and install
+   commands at their defaults (`npm ci` runs because of `web/package-lock.json`).
+3. Settings → Build and Deployment → Node.js Version: 24.x, the same as `.nvmrc`.
+4. Settings → Environment Variables: `NEXT_PUBLIC_API_URL=https://api.viratkohli.tech` for
+   Production and Preview. It is public: Next.js inlines it into the browser bundle at build time,
+   so redeploy after changing it, and never put a secret in a `NEXT_PUBLIC_` variable.
+5. Settings → Domains: add `viratkohli.tech` and `www.viratkohli.tech`, then create the DNS
+   records Vercel shows in Cloudflare as DNS only (grey cloud).
+
+The api accepts browser calls only from the origins in `ALLOWED_ORIGINS` (`api.env`), so preview
+deployments on `*.vercel.app` load but cannot start scans. Test the scan flow locally or in
+production.
 
 ### How a deploy works
 
