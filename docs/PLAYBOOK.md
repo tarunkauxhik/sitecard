@@ -120,7 +120,8 @@ IP addresses to block in addition to the built-in policy.
 
 To try the web app against the local api, start the api with
 `$env:ALLOWED_ORIGINS = 'http://localhost:3000'` (also run `task worker-fast` and `task aggregator`),
-then run `task web`. The web app calls `http://127.0.0.1:8090` unless `NEXT_PUBLIC_API_URL` is set.
+then run `task web`. The web app calls `http://localhost:8090` unless `NEXT_PUBLIC_API_URL` is set;
+the web Content-Security-Policy (`web/next.config.ts`) allows only that origin and the production api.
 Without `ALLOWED_ORIGINS` the api sends no CORS headers and the browser blocks every call.
 
 To run the Postgres store and relay tests, create the separate database once with

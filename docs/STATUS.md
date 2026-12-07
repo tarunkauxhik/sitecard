@@ -38,7 +38,7 @@ Done:
   and finalizes scans when all checks arrive or the deadline passes. The API relay publishes
   `scan.completed`, and `GET /v1/scans/{id}` returns the stored results in `checks`.
 
-- Step 1 task 5 (production pipeline) is implemented on `feat/prod-pipeline`, not merged yet.
+- Step 1 task 5 (production pipeline) is merged (#12) and live.
   CI builds three ARM64 images in a matrix (`sitecard-api` with `/migrate`, `sitecard-worker-fast`,
   `sitecard-aggregator`). worker-fast and aggregator expose no port; their healthcheck runs the
   binary with `healthcheck`, which checks a heartbeat file in `/tmp`. `deploy/compose.prod.yaml`
@@ -55,18 +55,16 @@ Done:
   api's error inline. A failed fetch, including Cloudflare's 429 page (it has no CORS headers),
   shows one "too many scans or a network problem" message. `/scan/[id]` polls every second until
   `done`/`partial`/`failed`, stops after 60 s, and lists each check's findings by severity with
-  evidence as plain text. vitest covers grouping, evidence text and error messages. CI has a `web`
+  evidence as plain text. `next.config.ts` sends HSTS, CSP, nosniff, Referrer-Policy and
+  Permissions-Policy on every route. vitest covers grouping, evidence text and error messages. CI has a `web`
   job (lint, test, build). `task web` runs the dev server; `task test` and `task lint` include web.
 
 Next:
 
-1. Before merging `feat/prod-pipeline`: create the VM env files and copy the new `deploy.sh` to the
-   VM (PLAYBOOK section 6). Then merge, make the two new GHCR packages public, and re-run the
-   deploy job.
-2. Before merging `feat/web-report`: add `ALLOWED_ORIGINS` to the VM `api.env` (PLAYBOOK
+1. Before merging `feat/web-report`: add `ALLOWED_ORIGINS` to the VM `api.env` (PLAYBOOK
    section 6, VM setup step 7). Create the Vercel project (PLAYBOOK "Frontend on Vercel"). Merge,
    then scan from https://viratkohli.tech.
-3. Step 1 continues per PLAN section 11.
+2. Step 1 continues per PLAN section 11.
 
 Open problems:
 
@@ -76,9 +74,9 @@ Open problems:
 - Kafka and Postgres images are pinned by tag, not digest.
 - Vercel preview deployments (`*.vercel.app`) are not in `ALLOWED_ORIGINS`, so they cannot start
   scans. There is no api rate limit yet; only Cloudflare returns 429.
-- The web app sets no security headers yet (PLAN section 4: our own site must score A).
 
 Last session (2026-12-07): `feat/web-report`. With the local stack and
 `ALLOWED_ORIGINS=http://localhost:3000`, `localhost` showed the blocked-host message inline and
 `github.com` reached `done` in the browser with 1 info and 6 pass findings. `task test`,
-`task lint` and `npm run build` pass.
+`task lint` and `npm run build` pass. After adding the security headers, `github.com` scanned
+with no CSP violations on both `next dev` and `next start`.

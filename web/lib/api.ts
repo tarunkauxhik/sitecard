@@ -59,7 +59,7 @@ export function errorMessage(status: number, body: unknown): string {
 }
 
 function apiURL(path: string): string {
-  const base = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8090";
+  const base = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8090";
   return base.replace(/\/+$/, "") + path;
 }
 
