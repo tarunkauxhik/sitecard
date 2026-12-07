@@ -24,7 +24,7 @@ Read once at the start; keep it up to date when environments or big decisions ch
 | --- | --- | --- |
 | Laptop | Development | Windows 11 x64, PowerShell, VS Code. Repo at `C:\Users\tarun\projects\siteCard`. Go 1.27, air 1.67, Node 24, npm 11, Git, Docker Desktop, Task. No WSL setup (Docker Desktop uses it internally). |
 | AI tools | Coding | Claude Code, Codex, Cursor, Kilo Code (apps / VS Code extensions). All read `AGENTS.md`. codebase-memory MCP enabled per tool. |
-| GitHub | Code + CI | `github.com/tarunkauxhik/sitecard`, public. CI on GitHub Actions, arm64 runners. CI deploys the API after checks pass on every merge to `main`. The VM pulls the public GHCR package `sitecard-api` anonymously. |
+| GitHub | Code + CI | `github.com/tarunkauxhik/sitecard`, public. CI on GitHub Actions, arm64 runners. CI builds three images and deploys after checks pass on every merge to `main`. The VM pulls the public GHCR packages `sitecard-api`, `sitecard-worker-fast` and `sitecard-aggregator` anonymously. |
 | VM | Backend production | Oracle Cloud Always Free, Ubuntu, **aarch64 (ARM)**, 2 CPU, 11 GiB RAM (~9 GiB free), 2 GiB swap, ~68 GB disk free. Docker 29.8, Compose v5.6, nginx 1.24. Hostname `tarun-vcn`, admin user `ubuntu`. |
 | Vercel | Frontend production | Next.js app, preview deploy per PR (set up in a later step). |
 | Cloudflare | DNS, CDN, protection | Proxies `api.viratkohli.tech` with Full (strict) TLS and an Origin Certificate. |
@@ -53,9 +53,13 @@ Other projects already run on this VM. Sitecard must never break them.
 
 **Sitecard rules on the VM**
 - Lives in `/opt/sitecard`, Docker Compose project name `sitecard`, owned by user `deploy`.
-- Step 0 runs the API on `127.0.0.1:8090` with a 128 MB memory limit. The production design keeps
-  Kafka, Postgres, and Redis on internal networks. As services are added, set CPU and memory limits
-  per container and budget about 4 GB of memory in total.
+- Production runs `api`, `worker-fast`, `aggregator`, `postgres` and `kafka` from
+  `deploy/compose.prod.yaml`. Only the API publishes a port (`127.0.0.1:8090`). Everything shares an
+  `internal: true` network; only `api` and `worker-fast` also join `egress`. Memory limits add up to
+  about 1.9 GB of the ~4 GB budget. Set CPU and memory limits on every new container.
+- Secrets live in `/opt/sitecard/env/<service>.env` (owner `deploy`, mode 600), never in git. The
+  VM public IP is kept out of git too (it is in `BLOCKED_IPS` in those files) because Cloudflare
+  hides the origin.
 - Tarun's laptop key for the `ubuntu` login is `C:\Users\tarun\.ssh\oracle_vm.key`. After each
   change to `deploy/deploy.sh`, Tarun copies it to `/opt/sitecard/deploy.sh` by hand, with owner
   `deploy` and mode `0755`.

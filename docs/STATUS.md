@@ -38,13 +38,31 @@ Done:
   and finalizes scans when all checks arrive or the deadline passes. The API relay publishes
   `scan.completed`, and `GET /v1/scans/{id}` returns the stored results in `checks`.
 
+- Step 1 task 5 (production pipeline) is implemented on `feat/prod-pipeline`, not merged yet.
+  CI builds three ARM64 images in a matrix (`sitecard-api` with `/migrate`, `sitecard-worker-fast`,
+  `sitecard-aggregator`). worker-fast and aggregator expose no port; their healthcheck runs the
+  binary with `healthcheck`, which checks a heartbeat file in `/tmp`. `deploy/compose.prod.yaml`
+  runs all five containers read-only. Kafka needs tmpfs for its generated config and an `exec` tmpfs
+  `/tmp`, because the broker loads snappy's native library from there. `deploy.sh` checks the
+  service set and the three image SHAs, starts Postgres and Kafka, migrates with
+  `compose run --rm`, starts the apps, and checks `/healthz`. Secrets come from
+  `/opt/sitecard/env/*.env` (see `deploy/env.example` and `PLAYBOOK.md` section 6).
+
 Next:
 
-1. Verify the Go job with Postgres 16 and Kafka in GitHub CI on `feat/aggregator`.
-2. Step 1 task 5: build a plain report page and ship the end-to-end scan flow to production.
+1. Before merging `feat/prod-pipeline`: create the VM env files and copy the new `deploy.sh` to the
+   VM (PLAYBOOK section 6). Then merge, make the two new GHCR packages public, and re-run the
+   deploy job.
+2. Step 1: build a plain report page.
 
-Last session (2026-12-07): `task test` passed with the separate `sitecard_test` database and local
-Kafka broker. `task lint` passed. With the API, worker, and aggregator running locally,
-`github.com` finished `done` with seven headers findings. A slow endpoint finished `failed`
-with a `timeout` check in about 10 s. The sweeper also failed a queued scan with no result.
-The relay published a completion event for each scan.
+Open problems:
+
+- All services share one Postgres user (`sitecard`, the database owner). Give api, aggregator and
+  migrate their own roles with the least rights they need, together with Redis ACLs.
+- The worker heartbeat proves the process is alive, not that Kafka polling makes progress.
+- Kafka and Postgres images are pinned by tag, not digest.
+
+Last session (2026-12-07): built `deploy/compose.prod.yaml` locally with dummy env files and the
+three images, as a separate Compose project. Postgres and Kafka became healthy read-only, migrate
+ran as a one-off, and `github.com` finished `done` through api → Kafka → worker-fast → aggregator.
+`http://127.0.0.1` was refused with `blocked_host`. `deploy_test.sh`, shellcheck and actionlint pass.

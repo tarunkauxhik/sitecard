@@ -24,30 +24,51 @@ while (($#)); do
 done
 exit 1
 EOF
+# Fake docker: records each step in "calls" as "<step> <sha> [services]".
 cat >bin/docker <<'EOF'
 #!/usr/bin/env bash
 set -eu
 case "$1 $2" in
   'container ls') printf '%s\n' "${PROJECT_LABEL:-sitecard}"; exit ;;
-  'image inspect') exit 0 ;;
 esac
 [[ $1 == compose && $2 == -p && $3 == sitecard ]]
 shift 7
+registry=ghcr.io/tarunkauxhik
 case "$*" in
-  'config --services') printf 'api' ;;
-  'config --images') printf 'ghcr.io/tarunkauxhik/sitecard-api:%s' "$IMAGE_SHA" ;;
-  'pull api') : ;;
-  'up '*)
-    printf '%s\n' "$IMAGE_SHA" >> attempts
+  'config --quiet') [[ -z ${CONFIG_FAIL:-} ]] ;;
+  'config --services')
+    if [[ $IMAGE_SHA == "${API_ONLY_SHA:-}" ]]; then
+      printf 'api\n'
+    elif [[ $IMAGE_SHA == "${NO_AGGREGATOR_SHA:-}" ]]; then
+      printf '%s\n' postgres kafka api worker-fast
+    else
+      printf '%s\n' postgres kafka api worker-fast aggregator
+    fi
+    ;;
+  'config --images')
+    printf '%s\n' "$registry/sitecard-api:$IMAGE_SHA" "$registry/sitecard-worker-fast:${WORKER_TAG:-$IMAGE_SHA}" \
+      "$registry/sitecard-aggregator:$IMAGE_SHA" postgres:16-alpine apache/kafka:4.4.0
+    ;;
+  pull) printf 'pull %s\n' "$IMAGE_SHA" >>calls ;;
+  'pull --policy missing') printf 'pull-missing %s\n' "$IMAGE_SHA" >>calls ;;
+  'up -d --wait --wait-timeout 150 --pull never postgres kafka') printf 'infra %s\n' "$IMAGE_SHA" >>calls ;;
+  'run --rm --no-deps --pull never --entrypoint /migrate api')
+    printf 'migrate %s\n' "$IMAGE_SHA" >>calls
+    [[ $IMAGE_SHA != "${FAIL_MIGRATE_SHA:-}" ]]
+    ;;
+  'up -d --wait --wait-timeout 150 --pull never '*)
+    printf 'up %s %s\n' "$IMAGE_SHA" "${*:8}" >>calls
     [[ $IMAGE_SHA != "${FAIL_SHA:-}" ]]
     ;;
-  *) exit 1 ;;
+  *) printf 'unexpected docker compose %s\n' "$*" >&2; exit 1 ;;
 esac
 EOF
 chmod +x bin/*
 
 good=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 bad=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+old=cccccccccccccccccccccccccccccccccccccccc
+apps='aggregator api worker-fast'
 
 expect_failure() {
   local exit_code=$1 message=$2
@@ -58,22 +79,56 @@ expect_failure() {
   grep -Fq -- "$message" output || { cat output >&2; exit 1; }
 }
 
+expect_calls() {
+  local expected
+  expected=$(printf '%s\n' "$@")
+  [[ $(cat calls) == "$expected" ]] || {
+    printf 'calls were:\n%s\nexpected:\n%s\n' "$(cat calls)" "$expected" >&2
+    exit 1
+  }
+  : >calls
+}
+
+: >calls
 expect_failure 2 'Expected a 40-character hexadecimal commit SHA.' bash deploy.sh invalid
 expect_failure 2 'Expected a 40-character hexadecimal commit SHA.' env SSH_ORIGINAL_COMMAND='' bash deploy.sh "$good"
 [[ ! -e deploy.lock ]]
 
+# First deploy fails: nothing to roll back to.
 expect_failure 1 'No successful deployment is recorded for rollback.' env FAIL_SHA="$bad" bash deploy.sh "$bad"
-[[ $(cat attempts) == "$bad" && ! -e deploys.log ]]
+expect_calls "pull $bad" "infra $bad" "migrate $bad" "up $bad $apps"
+[[ ! -e deploys.log ]]
 
-bash deploy.sh "$good"
-: > attempts
-expect_failure 1 "Sitecard API restored to $good." env SSH_ORIGINAL_COMMAND="$bad" FAIL_SHA="$bad" bash deploy.sh "$good"
-[[ $(cat attempts) == "$bad"$'\n'"$good" ]]
+# A good deploy runs pull, infra, migrate, apps in that order.
+bash deploy.sh "$good" >/dev/null
+expect_calls "pull $good" "infra $good" "migrate $good" "up $good $apps"
 [[ $(awk '{ print $2, $3 }' deploys.log) == "$good ok" ]]
 
-: > attempts
+# A failed app start rolls back without migrating again. The SSH command wins over $1.
+expect_failure 1 "Sitecard restored to $good." env SSH_ORIGINAL_COMMAND="$bad" FAIL_SHA="$bad" bash deploy.sh "$good"
+expect_calls "pull $bad" "infra $bad" "migrate $bad" "up $bad $apps" "pull-missing $good" "up $good $apps"
+
+# A failed migration never starts the new apps.
+expect_failure 1 "Sitecard restored to $good." env FAIL_MIGRATE_SHA="$bad" bash deploy.sh "$bad"
+expect_calls "pull $bad" "infra $bad" "migrate $bad" "pull-missing $good" "up $good $apps"
+
+# Manifest checks fail before anything of the new release is pulled.
+expect_failure 1 "Sitecard restored to $good." env WORKER_TAG="$good" bash deploy.sh "$bad"
+expect_calls "pull-missing $good" "up $good $apps"
+expect_failure 1 "Sitecard restored to $good." env NO_AGGREGATOR_SHA="$bad" bash deploy.sh "$bad"
+expect_calls "pull-missing $good" "up $good $apps"
+expect_failure 1 "Sitecard restored to $good." env CONFIG_FAIL=1 bash deploy.sh "$bad"
+expect_calls "pull-missing $good" "up $good $apps"
+[[ $(awk '{ print $2, $3 }' deploys.log) == "$good ok" ]]
+
+# Rolling back to a Step 0 release starts only its api.
+printf '2026-01-01T00:00:00Z %s ok\n' "$old" >>deploys.log
+: >"releases/$old.yaml"
+expect_failure 1 "Sitecard restored to $old." env API_ONLY_SHA="$old" FAIL_SHA="$bad" bash deploy.sh "$bad"
+expect_calls "pull $bad" "infra $bad" "migrate $bad" "up $bad $apps" "pull-missing $old" "up $old api"
+
 expect_failure 1 'Cannot verify that all containers in Compose project sitecard carry project=sitecard.' \
   env PROJECT_LABEL=another-project bash deploy.sh "$bad"
-[[ ! -s attempts ]]
+if grep -Eq '^(infra|migrate|up) ' calls; then cat calls >&2; exit 1; fi
 
 printf 'Deploy checks passed.\n'

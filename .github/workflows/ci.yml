@@ -76,16 +76,20 @@ jobs:
     permissions:
       contents: read
       packages: write
+    strategy:
+      matrix:
+        service: [api, worker-fast, aggregator]
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Build and publish API image
+      - name: Build and publish ${{ matrix.service }} image
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SERVICE: ${{ matrix.service }}
         run: |
-          image="ghcr.io/tarunkauxhik/sitecard-api:$GITHUB_SHA"
-          docker build --platform linux/arm64 --file services/api/Dockerfile --tag "$image" .
+          image="ghcr.io/tarunkauxhik/sitecard-$SERVICE:$GITHUB_SHA"
+          docker build --platform linux/arm64 --file "services/$SERVICE/Dockerfile" --tag "$image" .
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "$image"
 
@@ -98,7 +102,7 @@ jobs:
       group: sitecard-production
       cancel-in-progress: false
     steps:
-      - name: Deploy API release
+      - name: Deploy release
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
