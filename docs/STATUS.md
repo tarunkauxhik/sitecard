@@ -1,6 +1,6 @@
 # Status
 
-Step 0 (foundations) is complete. Step 1 (walking skeleton) is next. See `PLAN.md` section 11.
+Step 0 (foundations) is complete. Step 1 (walking skeleton) is in progress. See `PLAN.md` section 11.
 
 The Step 0 API is live at `https://api.viratkohli.tech/healthz` and returns `ok`.
 
@@ -18,15 +18,16 @@ Done:
 - Cloudflare and nginx serve `api.viratkohli.tech`. CI publishes the ARM64 API image to public GHCR
   and deploys it to the VM after checks pass on each merge to `main`. See `PLAYBOOK.md` section 6
   for the VM setup, manual script updates, and rollback.
+- Step 1a: `internal/netguard` normalizes URLs and applies the SSRF policy to DNS answers,
+  socket destinations, and HTTP redirects. Redirects strip credential headers across origins.
 
 Next:
 
-1. Implement `POST /v1/scans` with SSRF guard v1 and a Postgres outbox that publishes to
+1. Wire `internal/netguard` into `POST /v1/scans` and add a Postgres outbox that publishes to
    `scan.tasks.fast`.
 2. Implement the `worker-fast` headers check and have the aggregator complete the scan.
 3. Build a plain report page and ship the end-to-end scan flow to production.
 
 Open problems: none
 
-Last session (2026-12-07) documented the live Step 0 deployment and listed the remaining Step 1 work.
-`task test` and `task lint` passed.
+Last session (2026-12-07) completed the shared SSRF guard. `task test` and `task lint` passed.
