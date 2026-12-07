@@ -2,7 +2,7 @@ version: '3'
 
 tasks:
   up:
-    desc: Start Postgres and Redis in Docker
+    desc: Start Kafka, Postgres and Redis in Docker
     cmds:
       - docker compose up -d --wait
 
@@ -23,9 +23,11 @@ tasks:
       - air
 
   test:
-    desc: Run all tests (same as CI)
+    desc: Run Go and contract tests (same as CI)
     cmds:
       - go test ./...
+      - npm ci --prefix contracts
+      - npm test --prefix contracts
 
   lint:
     desc: Static checks (same as CI)

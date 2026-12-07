@@ -27,8 +27,8 @@ Read once at the start; keep it up to date when environments or big decisions ch
 | GitHub | Code + CI | `github.com/tarunkauxhik/sitecard`, public. CI on GitHub Actions, arm64 runners. Branch → PR → squash merge. |
 | VM | Backend production | Oracle Cloud Always Free, Ubuntu, **aarch64 (ARM)**, 2 CPU, 11 GiB RAM (~9 GiB free), 2 GiB swap, ~68 GB disk free. Docker 29.8, Compose v5.6, nginx 1.24. Hostname `tarun-vcn`, admin user `ubuntu`. |
 | Vercel | Frontend production | Next.js app, preview deploy per PR (set up in a later step). |
-| Cloudflare | DNS, CDN, protection | Proxies `api.<domain>`; SSL Full (strict) with an Origin Certificate. |
-| Domain | Public URL | **Not bought yet.** |
+| Cloudflare | DNS, CDN, protection | Planned proxy for `api.viratkohli.tech` with SSL Full (strict) and an Origin Certificate. |
+| Domain | Public URL | `viratkohli.tech`, with the API at `api.viratkohli.tech`. |
 | LLM API | AI reporter | Provider/model to be decided. Key lives only on the VM (see Security). |
 
 ---
@@ -121,5 +121,4 @@ ADRs with full reasoning: `docs/adr/`.
 | `docs/adr/` | Decision records |
 
 ## Open questions
-1. Domain name (needed for deploy).
-2. LLM provider and model.
+- LLM provider and model.
