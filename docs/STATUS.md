@@ -26,16 +26,19 @@ Done:
   when the API starts without `DATABASE_URL`.
 - Step 1b uses pgx/v5 for the connection pool and parameterized queries, Goose v3 for embedded
   migrations, and jsonschema/v6 to check the Go outbox payload against the shared task contract.
+- Step 1 task 2 is implemented locally. The API relays pending outbox rows to Kafka when both
+  `DATABASE_URL` and `KAFKA_BROKERS` are set. The relay marks a batch after broker acknowledgments,
+  retries pending rows after errors, and prunes published rows after 24 hours. `task kafka:tail`
+  prints new messages from a local topic.
 
 Next:
 
-1. Verify Step 1b in GitHub CI with the new Postgres 16 service, then implement the task 2 relay
-   that publishes pending outbox rows to `scan.tasks.fast`.
+1. Verify the Go job with Postgres 16 and Kafka in GitHub CI after the repo owner pushes the changes.
 2. Implement the `worker-fast` headers check and have the aggregator complete the scan.
 3. Build a plain report page and ship the end-to-end scan flow to production.
 
-Open problems: GitHub CI for Step 1b is pending a push by the repo owner.
+Open problems: the hosted CI run with Postgres and Kafka is pending a push by the repo owner.
 
-Last session (2026-12-07): `task test` passed with the separate `sitecard_test` database, and
-`task lint` passed. A local POST returned 202 and added one scan and one unpublished outbox row.
-GET returned 200 for that scan. The API also passed the no-database and five-second timeout checks.
+Last session (2026-12-07): `task test` passed with the separate `sitecard_test` database and local
+Kafka broker. `task lint` passed. A local POST returned 202, its matching record reached
+`task kafka:tail TOPIC=scan.tasks.fast` in 567 ms, and the outbox row had `published_at` set.

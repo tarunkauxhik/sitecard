@@ -103,6 +103,7 @@ Everything runs natively on Windows. Docker only runs Kafka, Postgres and Redis 
 | `task down` | stop containers (data kept) |
 | `task api` | run the api with live reload (air) on http://127.0.0.1:8090 |
 | `task migrate` | apply the embedded Postgres migrations using `DATABASE_URL` |
+| `task kafka:tail TOPIC=scan.tasks.fast` | print new messages from a local Kafka topic |
 | `task test` | run Go tests, install the locked contract dependencies, then run the contract tests |
 | `task lint` | static checks (same as CI) |
 
@@ -111,11 +112,12 @@ Everything runs natively on Windows. Docker only runs Kafka, Postgres and Redis 
 - Laptop is x86_64, VM is arm64: production images are built only by CI.
 - Repo lives in `C:\Users\tarun\projects\siteCard` (outside OneDrive).
 
-Set `DATABASE_URL` in PowerShell using the value in `.env.example`. Run `task migrate` before
-`task api`. Set `BLOCKED_IPS` to a comma-separated list of IP addresses to block in addition to
-the built-in policy.
+Set `DATABASE_URL` and `KAFKA_BROKERS` in PowerShell using the values in `.env.example`. Run
+`task migrate` before `task api`. The relay starts when both variables are set. Start `task kafka:tail`
+before submitting a scan to watch it reach Kafka. Set `BLOCKED_IPS` to a comma-separated list of
+IP addresses to block in addition to the built-in policy.
 
-To run the Postgres store tests, create the separate database once with
+To run the Postgres store and relay tests, create the separate database once with
 `docker compose exec -T postgres createdb -U sitecard sitecard_test`. Then, in PowerShell:
 
 ```powershell
@@ -124,8 +126,13 @@ $sitecardDevURL = $env:DATABASE_URL
 $env:DATABASE_URL = $env:TEST_DATABASE_URL
 task migrate
 $env:DATABASE_URL = $sitecardDevURL
+$env:TEST_KAFKA_BROKERS = '127.0.0.1:9092'
 task test
 ```
+
+The Kafka adapter test runs when `TEST_KAFKA_BROKERS` is set and creates a temporary topic.
+CI starts the Kafka service from the same Compose file and waits for it to be healthy. The
+adapter uses franz-go (`kgo`) for acknowledged Kafka publishing and `kadm` for test topic setup.
 
 ---
 

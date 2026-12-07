@@ -13,8 +13,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/tarunkauxhik/sitecard/internal/bus/kafka"
 	"github.com/tarunkauxhik/sitecard/internal/db"
 	"github.com/tarunkauxhik/sitecard/internal/netguard"
+	"github.com/tarunkauxhik/sitecard/internal/outbox"
 	"github.com/tarunkauxhik/sitecard/services/api/internal/httpapi"
 )
 
@@ -37,6 +40,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var scanStore httpapi.ScanStore
+	var relayDone <-chan struct{}
 	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
 		store, err := db.Open(ctx, dsn)
 		if err != nil {
@@ -45,6 +49,13 @@ func main() {
 		}
 		defer store.Close()
 		scanStore = store
+		if brokers := os.Getenv("KAFKA_BROKERS"); brokers != "" {
+			relayDone, err = startRelay(ctx, dsn, brokers, logger)
+			if err != nil {
+				logger.Error("configure outbox relay", "err", err)
+				os.Exit(1)
+			}
+		}
 	}
 
 	srv := &http.Server{
@@ -70,7 +81,35 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("shutdown failed", "err", err)
 	}
+	if relayDone != nil {
+		select {
+		case <-relayDone:
+		case <-shutdownCtx.Done():
+			logger.Warn("outbox relay shutdown timed out")
+			os.Exit(1)
+		}
+	}
 	logger.Info("api stopped")
+}
+
+func startRelay(ctx context.Context, dsn, brokers string, logger *slog.Logger) (<-chan struct{}, error) {
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return nil, errors.New("invalid relay database configuration")
+	}
+	publisher, err := kafka.NewPublisher(brokers)
+	if err != nil {
+		pool.Close()
+		return nil, errors.New("invalid relay Kafka configuration")
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer pool.Close()
+		defer publisher.Close()
+		outbox.New(pool, publisher, logger).Run(ctx)
+	}()
+	return done, nil
 }
 
 func parseBlockedIPs(value string) ([]netip.Addr, error) {

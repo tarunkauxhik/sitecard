@@ -27,6 +27,13 @@ tasks:
     cmds:
       - go run ./cmd/migrate
 
+  kafka:tail:
+    desc: Print new messages from a local Kafka topic
+    requires:
+      vars: [TOPIC]
+    cmds:
+      - docker compose exec -T -e 'KAFKA_HEAP_OPTS=-Xms32m -Xmx128m' kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server 127.0.0.1:9092 --topic {{.TOPIC | shellQuote}}
+
   test:
     desc: Run Go and contract tests (same as CI)
     cmds:
