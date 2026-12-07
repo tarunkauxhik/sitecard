@@ -48,12 +48,25 @@ Done:
   `compose run --rm`, starts the apps, and checks `/healthz`. Secrets come from
   `/opt/sitecard/env/*.env` (see `deploy/env.example` and `PLAYBOOK.md` section 6).
 
+- Step 1 task 6 (plain web report) is implemented on `feat/web-report`, not merged yet.
+  The api sends CORS headers on `/v1/scans*` only, for exact origins in `ALLOWED_ORIGINS`
+  (unset = no CORS headers), and answers preflight `OPTIONS` with 204. `web/` is Next.js 16.5
+  (App Router, TypeScript, Tailwind 4, no UI library) on Node 24. `/` posts the URL and shows the
+  api's error inline. A failed fetch, including Cloudflare's 429 page (it has no CORS headers),
+  shows one "too many scans or a network problem" message. `/scan/[id]` polls every second until
+  `done`/`partial`/`failed`, stops after 60 s, and lists each check's findings by severity with
+  evidence as plain text. vitest covers grouping, evidence text and error messages. CI has a `web`
+  job (lint, test, build). `task web` runs the dev server; `task test` and `task lint` include web.
+
 Next:
 
 1. Before merging `feat/prod-pipeline`: create the VM env files and copy the new `deploy.sh` to the
    VM (PLAYBOOK section 6). Then merge, make the two new GHCR packages public, and re-run the
    deploy job.
-2. Step 1: build a plain report page.
+2. Before merging `feat/web-report`: add `ALLOWED_ORIGINS` to the VM `api.env` (PLAYBOOK
+   section 6, VM setup step 7). Create the Vercel project (PLAYBOOK "Frontend on Vercel"). Merge,
+   then scan from https://viratkohli.tech.
+3. Step 1 continues per PLAN section 11.
 
 Open problems:
 
@@ -61,8 +74,11 @@ Open problems:
   migrate their own roles with the least rights they need, together with Redis ACLs.
 - The worker heartbeat proves the process is alive, not that Kafka polling makes progress.
 - Kafka and Postgres images are pinned by tag, not digest.
+- Vercel preview deployments (`*.vercel.app`) are not in `ALLOWED_ORIGINS`, so they cannot start
+  scans. There is no api rate limit yet; only Cloudflare returns 429.
+- The web app sets no security headers yet (PLAN section 4: our own site must score A).
 
-Last session (2026-12-07): built `deploy/compose.prod.yaml` locally with dummy env files and the
-three images, as a separate Compose project. Postgres and Kafka became healthy read-only, migrate
-ran as a one-off, and `github.com` finished `done` through api → Kafka → worker-fast → aggregator.
-`http://127.0.0.1` was refused with `blocked_host`. `deploy_test.sh`, shellcheck and actionlint pass.
+Last session (2026-12-07): `feat/web-report`. With the local stack and
+`ALLOWED_ORIGINS=http://localhost:3000`, `localhost` showed the blocked-host message inline and
+`github.com` reached `done` in the browser with 1 info and 6 pass findings. `task test`,
+`task lint` and `npm run build` pass.

@@ -1,0 +1,92 @@
+// Shapes follow GET /v1/scans/{id} and contracts/result.schema.json.
+export type Severity = "critical" | "warning" | "info" | "pass";
+
+export type Finding = {
+  id: string;
+  severity: Severity;
+  title: string;
+  evidence?: unknown;
+};
+
+export type CheckResult = {
+  check: string;
+  status: "ok" | "failed" | "timeout" | "blocked";
+  duration_ms: number;
+  error: string;
+  findings: Finding[] | null;
+};
+
+export type ScanStatus = "queued" | "running" | "done" | "partial" | "failed";
+
+export type Scan = {
+  scan_id: string;
+  url: string;
+  status: ScanStatus;
+  requested_at: string;
+  completed_at: string | null;
+  checks: CheckResult[];
+};
+
+export const FINAL_STATUSES: ReadonlySet<ScanStatus> = new Set(["done", "partial", "failed"]);
+
+// Cloudflare's 429 page has no CORS headers, so the browser reports it as a
+// failed fetch. Both cases get one message because the page cannot tell them apart.
+export const NETWORK_MESSAGE = "Too many scans or a network problem. Wait a few seconds and try again.";
+
+const HINTS: Record<string, string> = {
+  invalid_url: "Enter a public website address, like example.com.",
+  blocked_host: "Sitecard only scans public websites, not private or internal addresses.",
+  dns_failed: "Check the spelling, or try again if the domain is new.",
+};
+
+export class ApiError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+// errorMessage turns an api error body into the text shown under the form.
+export function errorMessage(status: number, body: unknown): string {
+  if (status === 429) return NETWORK_MESSAGE;
+  const err = (body as { error?: { code?: unknown; message?: unknown } } | null)?.error;
+  const code = typeof err?.code === "string" ? err.code : "";
+  const message = typeof err?.message === "string" ? err.message : "";
+  if (!message) return "Something went wrong on our side. Try again in a minute.";
+  return HINTS[code] ? `${message} ${HINTS[code]}` : message;
+}
+
+function apiURL(path: string): string {
+  const base = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8090";
+  return base.replace(/\/+$/, "") + path;
+}
+
+async function request(path: string, init?: RequestInit): Promise<unknown> {
+  let res: Response;
+  try {
+    res = await fetch(apiURL(path), { ...init, signal: AbortSignal.timeout(10_000) });
+  } catch {
+    throw new ApiError("network", NETWORK_MESSAGE);
+  }
+  const body: unknown = await res.json().catch(() => null);
+  if (!res.ok) {
+    const code = (body as { error?: { code?: string } } | null)?.error?.code ?? `http_${res.status}`;
+    throw new ApiError(code, errorMessage(res.status, body));
+  }
+  return body;
+}
+
+export async function startScan(url: string): Promise<string> {
+  const body = (await request("/v1/scans", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  })) as { scan_id: string };
+  return body.scan_id;
+}
+
+export async function getScan(id: string): Promise<Scan> {
+  return (await request(`/v1/scans/${encodeURIComponent(id)}`, { cache: "no-store" })) as Scan;
+}

@@ -32,6 +32,22 @@ tasks:
     cmds:
       - go run ./services/aggregator/cmd/aggregator
 
+  web:
+    desc: Run the web app at http://localhost:3000
+    dir: web
+    cmds:
+      - task: web:deps
+      - npm run dev
+
+  web:deps:
+    internal: true
+    dir: web
+    # Skips npm ci while node_modules is newer than the lockfile. A status check keeps no .task/ cache.
+    status:
+      - test node_modules/.package-lock.json -nt package-lock.json
+    cmds:
+      - npm ci
+
   migrate:
     desc: Apply Postgres migrations using DATABASE_URL
     cmds:
@@ -45,13 +61,17 @@ tasks:
       - docker compose exec -T -e 'KAFKA_HEAP_OPTS=-Xms32m -Xmx128m' kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server 127.0.0.1:9092 --topic {{.TOPIC | shellQuote}}
 
   test:
-    desc: Run Go and contract tests (same as CI)
+    desc: Run Go, contract and web tests (same as CI)
     cmds:
       - go test ./...
       - npm ci --prefix contracts
       - npm test --prefix contracts
+      - task: web:deps
+      - npm test --prefix web
 
   lint:
     desc: Static checks (same as CI)
     cmds:
       - go vet ./...
+      - task: web:deps
+      - npm run lint --prefix web

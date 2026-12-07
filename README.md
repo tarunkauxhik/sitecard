@@ -2,7 +2,7 @@
 
 Paste any website, get a full health check in seconds, and know exactly what to fix first.
 
-Work in progress.
+Work in progress. Live: https://viratkohli.tech
 
 - Context (start here): [docs/CONTEXT.md](docs/CONTEXT.md)
 - What we're building and why: [docs/PLAN.md](docs/PLAN.md)

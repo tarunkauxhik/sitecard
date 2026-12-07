@@ -60,7 +60,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           httpapi.NewRouter(scanStore, guard, logger),
+		Handler:           httpapi.NewRouter(scanStore, guard, logger, httpapi.ParseAllowedOrigins(os.Getenv("ALLOWED_ORIGINS"))),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second, // revisit when SSE progress is added
