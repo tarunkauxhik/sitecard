@@ -9,7 +9,7 @@ How we build, ship and run Sitecard. `PLAN.md` says what we build; `STATUS.md` s
 | Who | Does |
 | --- | --- |
 | AI coding tools (Claude Code, Codex, Cursor, Kilo Code) | Write code and tests, one task at a time, following `AGENTS.md` |
-| You | Pick the task, approve the plan, run and check it, review the diff, merge, do all VM / DNS / secrets work |
+| You | Pick the task, approve the plan, run and check it, review the diff, commit, push, merge, do all VM / DNS / secrets work |
 | Claude (chat) | Planning, decisions, reviewing tricky parts, infra and debugging help when the tools get stuck |
 
 Rules that never change:
@@ -59,11 +59,11 @@ Read the plan. Ask "why" about anything unclear before you say OK.
 
 ```
 Stop here. Update docs/STATUS.md: done, half-done, exact next step,
-failing tests and why. Then commit as "wip: <task>".
+failing tests and why.
 ```
 
-**Switching tools:** make sure the `wip:` commit exists (if not: `git add -A; git commit -m "wip: <task>"`),
-open the other tool in the same folder, paste the same start prompt. Never run two tools at once.
+**Switching tools:** Tarun commits unfinished work as `wip: <task>` before opening the other tool in the
+same folder and pasting the same start prompt. Run one tool at a time.
 Squash the `wip:` commits when merging.
 
 **Keep AI code clean:** tests first for logic; after it works ask "explain this diff as if to an
@@ -73,13 +73,16 @@ interviewer and list what could break"; if answers drift, start a fresh session.
 
 ## 4. The daily loop
 
+Use the main checkout for every task. Start one branch per task directly from up-to-date `main` and
+keep `main` as the pull request base. Tarun handles every commit and push.
+
 1. Pick the top task from "Next" in `docs/STATUS.md`.
 2. `git switch main; git pull; git switch -c feat/<task>`.
 3. Start prompt → approve plan.
 4. AI writes tests first, then code.
 5. You run `task test`, `task lint`, and try it.
 6. Read the diff in VS Code Source Control; ask for the interviewer explanation.
-7. Commit, push, open a pull request on GitHub.
+7. Tarun commits, pushes, and opens a pull request on GitHub.
 8. CI green → "Squash and merge".
 9. CI deploys to the VM (once Step 0 deploy is set up); smoke test passes or it rolls back.
 10. Check the live site; update `docs/STATUS.md`.
@@ -99,7 +102,7 @@ Everything runs natively on Windows. Docker only runs Kafka, Postgres and Redis 
 | `task ps` | show containers |
 | `task down` | stop containers (data kept) |
 | `task api` | run the api with live reload (air) on http://127.0.0.1:8090 |
-| `task test` | all tests (same as CI) |
+| `task test` | run Go tests, install the locked contract dependencies, then run the contract tests |
 | `task lint` | static checks (same as CI) |
 
 - Start Docker Desktop before `task up`; quit it when not coding (it holds memory).
@@ -149,12 +152,12 @@ Check first, change second. Nothing here touches other projects.
 5. nginx: add the server block below as `/etc/nginx/sites-available/sitecard-api`, link it, then
    `sudo nginx -t && sudo systemctl reload nginx` (`-t` checks first, so other sites can't break).
 6. Nothing new to open in the firewall (80/443 already open).
-7. After the first deploy: `curl https://api.<domain>/healthz` → `ok`.
+7. After the first deploy: `curl https://api.viratkohli.tech/healthz` → `ok`.
 
 ```nginx
 server {
   listen 443 ssl;
-  server_name api.<domain>;
+  server_name api.viratkohli.tech;
   ssl_certificate     /etc/ssl/cloudflare/origin.pem;
   ssl_certificate_key /etc/ssl/cloudflare/origin.key;
   # allow only Cloudflare IP ranges here (include a generated allow-list file)
