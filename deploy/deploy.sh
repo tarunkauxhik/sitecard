@@ -18,7 +18,9 @@ if ! flock -w 120 9; then
   exit 1
 fi
 
-image=ghcr.io/tarunkauxhik/sitecard-api
+registry=ghcr.io/tarunkauxhik
+expected_services='aggregator api kafka postgres worker-fast'
+expected_images="$registry/sitecard-aggregator:$sha $registry/sitecard-api:$sha $registry/sitecard-worker-fast:$sha"
 last_ok=
 if [[ -f deploys.log ]]; then
   last_ok=$(awk '$3 == "ok" && length($2) == 40 && $2 ~ /^[0-9a-f]+$/ { sha = $2 } END { print sha }' deploys.log)
@@ -31,8 +33,16 @@ compose() {
     docker compose -p sitecard --env-file /dev/null -f "$config" "$@"
 }
 
+# Joins sorted input lines into one space-separated line.
+words() {
+  sort | paste -sd ' ' -
+}
+
+# Starts the app services of a release manifest. With "migrate" it first starts Postgres and
+# Kafka and applies migrations. Rollbacks skip that: migrations must work with the previous
+# release, and an older manifest may have no Postgres at all.
 start_release() {
-  local body
+  local release=$1 migrate=${2-} config="releases/$1.yaml" apps body
   # Compose selects containers by its project label. Check Sitecard's label as well.
   if ! docker container ls --all --filter 'label=com.docker.compose.project=sitecard' \
       --format '{{.Label "project"}}' | awk '$0 != "sitecard" { bad = 1 } END { exit bad }'; then
@@ -40,7 +50,13 @@ start_release() {
     return 1
   fi
 
-  compose "$1" "releases/$1.yaml" up -d --wait --wait-timeout 45 --pull never --no-deps api &&
+  apps=$(compose "$release" "$config" config --services | grep -Fvx -e postgres -e kafka | words) || return 1
+  if [[ $migrate == migrate ]]; then
+    compose "$release" "$config" up -d --wait --wait-timeout 150 --pull never postgres kafka &&
+      compose "$release" "$config" run --rm --no-deps --pull never --entrypoint /migrate api || return 1
+  fi
+  # shellcheck disable=SC2086 # one service name per word
+  compose "$release" "$config" up -d --wait --wait-timeout 150 --pull never $apps &&
     body=$(curl --fail --silent --show-error --noproxy '*' --max-time 5 http://127.0.0.1:8090/healthz) &&
     [[ $body == ok ]]
 }
@@ -51,15 +67,16 @@ trap 'rm -f -- "$manifest"' EXIT
 
 if curl --fail --silent --show-error --connect-timeout 5 --max-time 30 \
     --output "$manifest" "https://raw.githubusercontent.com/tarunkauxhik/sitecard/$sha/deploy/compose.prod.yaml" &&
-    services=$(compose "$sha" "$manifest" config --services) &&
-    [[ $services == api ]] &&
-    release_image=$(compose "$sha" "$manifest" config --images) &&
-    [[ $release_image == "$image:$sha" ]] &&
+    compose "$sha" "$manifest" config --quiet &&
+    services=$(compose "$sha" "$manifest" config --services | words) &&
+    [[ $services == "$expected_services" ]] &&
+    images=$(compose "$sha" "$manifest" config --images | grep -F "$registry/" | words) &&
+    [[ $images == "$expected_images" ]] &&
     mv -- "$manifest" "releases/$sha.yaml" &&
-    compose "$sha" "releases/$sha.yaml" pull api &&
-    start_release "$sha" &&
+    compose "$sha" "releases/$sha.yaml" pull &&
+    start_release "$sha" migrate &&
     printf '%s %s ok\n' "$(date -u +%FT%TZ)" "$sha" >>deploys.log; then
-  printf 'Deployed Sitecard API at %s.\n' "$sha"
+  printf 'Deployed Sitecard at %s.\n' "$sha"
   exit 0
 fi
 
@@ -70,11 +87,10 @@ fi
 
 printf 'Deployment of %s failed. Restoring %s.\n' "$sha" "$last_ok" >&2
 if [[ -f releases/$last_ok.yaml ]] &&
-    { docker image inspect "$image:$last_ok" >/dev/null 2>&1 ||
-      compose "$last_ok" "releases/$last_ok.yaml" pull api; } &&
+    compose "$last_ok" "releases/$last_ok.yaml" pull --policy missing &&
     start_release "$last_ok"; then
-  printf 'Sitecard API restored to %s.\n' "$last_ok" >&2
+  printf 'Sitecard restored to %s.\n' "$last_ok" >&2
 else
-  printf 'Rollback to %s failed. Check the Sitecard API on the VM.\n' "$last_ok" >&2
+  printf 'Rollback to %s failed. Check Sitecard on the VM.\n' "$last_ok" >&2
 fi
 exit 1

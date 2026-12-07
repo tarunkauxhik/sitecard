@@ -1,21 +1,203 @@
 name: sitecard
 
+# Secrets live only in env files on the VM (see deploy/env.example). Compose stops with
+# "env file ... not found" when one is missing. SITECARD_ENV_DIR exists so the file can be
+# checked locally with dummy env files; the VM always uses the default.
+x-sitecard: &sitecard
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  labels:
+    project: sitecard
+  restart: unless-stopped
+
 services:
+  postgres:
+    <<: *sitecard
+    image: postgres:16-alpine
+    env_file:
+      - ${SITECARD_ENV_DIR:-/opt/sitecard/env}/postgres.env
+    environment:
+      POSTGRES_USER: sitecard
+      POSTGRES_DB: sitecard
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    tmpfs:
+      - /var/run/postgresql
+      - /tmp:mode=1777
+    networks: [internal]
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "sitecard", "-d", "sitecard"]
+      interval: 10s
+      timeout: 3s
+      start_period: 30s
+      start_interval: 2s
+      retries: 3
+
+  kafka:
+    <<: *sitecard
+    image: apache/kafka:4.4.0
+    volumes:
+      - kafkadata:/var/lib/kafka/data
+    # Docker mounts tmpfs as root with mode 755; Kafka runs as appuser (1000).
+    tmpfs:
+      # exec: the broker unpacks snappy's native library here to read compressed batches.
+      - /tmp:mode=1777,exec
+      - /opt/kafka/logs:uid=1000,gid=1000
+      # The image writes its final config here at start, from /etc/kafka/docker.
+      - /opt/kafka/config:uid=1000,gid=1000
+    networks: [internal]
+    mem_limit: 1g
+    cpus: 1.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://127.0.0.1:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      SITECARD_SCAN_TOPICS: scan.tasks.fast scan.tasks.browser scan.tasks.bulk scan.results scan.completed
+    # Same topic setup as the local compose.yaml; keep the two in step.
+    post_start:
+      - command:
+          - timeout
+          - "90"
+          - /bin/sh
+          - -ec
+          - |
+            export KAFKA_HEAP_OPTS="-Xms32m -Xmx128m"
+            kafka_topics() {
+              /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 "$$@"
+            }
+
+            # Compose can run this hook before the broker accepts requests.
+            until timeout 8 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list >/dev/null 2>&1; do
+              sleep 1
+            done
+
+            for topic in $$SITECARD_SCAN_TOPICS; do
+              case "$$topic" in
+                scan.tasks.bulk) partitions=1 ;;
+                *) partitions=3 ;;
+              esac
+              kafka_topics --create --if-not-exists --topic "$$topic" \
+                --partitions "$$partitions" --replication-factor 1 --config retention.ms=86400000
+              kafka_topics --create --if-not-exists --topic "$$topic.dlq" \
+                --partitions 1 --replication-factor 1 --config retention.ms=604800000
+            done
+    healthcheck:
+      test:
+        - CMD
+        - /bin/sh
+        - -ec
+        - |
+          export KAFKA_HEAP_OPTS="-Xms32m -Xmx128m"
+          topics=$$(/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list)
+          for topic in $$SITECARD_SCAN_TOPICS; do
+            printf '%s\n' "$$topics" | grep -Fxq "$$topic"
+            printf '%s\n' "$$topics" | grep -Fxq "$$topic.dlq"
+          done
+      # Each check starts a JVM, so check rarely once Kafka is up.
+      interval: 30s
+      timeout: 8s
+      start_period: 90s
+      start_interval: 10s
+      retries: 3
+
   api:
+    <<: *sitecard
     image: ghcr.io/tarunkauxhik/sitecard-api:${IMAGE_SHA:?set IMAGE_SHA to the release SHA}
+    env_file:
+      - ${SITECARD_ENV_DIR:-/opt/sitecard/env}/api.env
     environment:
       API_ADDR: 0.0.0.0:8090
+      KAFKA_BROKERS: kafka:9092
     ports:
       - "127.0.0.1:8090:8090"
+    # egress: the SSRF guard resolves user-supplied hostnames.
+    networks: [internal, egress]
     mem_limit: 128m
-    read_only: true
-    security_opt:
-      - no-new-privileges:true
-    labels:
-      project: sitecard
-    restart: unless-stopped
+    cpus: 0.5
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "/healthcheck"]
       interval: 5s
       timeout: 3s
       retries: 3
+
+  worker-fast:
+    <<: *sitecard
+    image: ghcr.io/tarunkauxhik/sitecard-worker-fast:${IMAGE_SHA:?set IMAGE_SHA to the release SHA}
+    env_file:
+      - ${SITECARD_ENV_DIR:-/opt/sitecard/env}/worker-fast.env
+    environment:
+      KAFKA_BROKERS: kafka:9092
+    tmpfs:
+      - /tmp:mode=1777
+    # egress: fetches the scanned sites through netguard.
+    networks: [internal, egress]
+    mem_limit: 128m
+    cpus: 0.5
+    depends_on:
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/worker-fast", "healthcheck"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+
+  aggregator:
+    <<: *sitecard
+    image: ghcr.io/tarunkauxhik/sitecard-aggregator:${IMAGE_SHA:?set IMAGE_SHA to the release SHA}
+    env_file:
+      - ${SITECARD_ENV_DIR:-/opt/sitecard/env}/aggregator.env
+    environment:
+      KAFKA_BROKERS: kafka:9092
+    tmpfs:
+      - /tmp:mode=1777
+    networks: [internal]
+    mem_limit: 128m
+    cpus: 0.5
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/aggregator", "healthcheck"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+
+networks:
+  internal:
+    internal: true
+    labels:
+      project: sitecard
+  egress:
+    labels:
+      project: sitecard
+
+volumes:
+  pgdata:
+    labels:
+      project: sitecard
+  kafkadata:
+    labels:
+      project: sitecard

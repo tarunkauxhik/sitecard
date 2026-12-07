@@ -138,16 +138,22 @@ adapter uses franz-go (`kgo`) for acknowledged Kafka publishing and `kadm` for t
 
 ## 6. Deploying
 
-The Step 0 API is live on the Oracle VM as Docker Compose project `sitecard` in `/opt/sitecard`,
-behind nginx and Cloudflare. `https://api.viratkohli.tech/healthz` returns `ok`. Every merge to
-`main` triggers CI. After checks pass, CI publishes the ARM64 image to GHCR with the full commit SHA
-as its tag and deploys that SHA over SSH. GitHub Actions and the VM serialize deployments. Frontend
+Sitecard runs on the Oracle VM as Docker Compose project `sitecard` in `/opt/sitecard`, behind
+nginx and Cloudflare: `api`, `worker-fast`, `aggregator`, `postgres` and `kafka`, all from
+`deploy/compose.prod.yaml`. `https://api.viratkohli.tech/healthz` returns `ok`. Every merge to
+`main` triggers CI. After checks pass, CI publishes three ARM64 images to GHCR (`sitecard-api`,
+`sitecard-worker-fast`, `sitecard-aggregator`) with the full commit SHA as their tag and deploys that
+SHA over SSH. GitHub Actions and the VM serialize deployments. Frontend
 deploys and PR previews on Vercel come in a later step.
 
 **VM facts (checked):** aarch64, 2 CPU, 11 GiB RAM (~9 GiB free), 2 GiB swap, 68 GB disk free,
 Docker 29.8, Compose v5.6, nginx 1.24. Ports in use: 22, 80, 443, 3000, 3001, 3389, 6333, 8000.
-Step 0 runs only the API, with a 128 MB limit, a read-only filesystem, and a nonroot user. Docker
-publishes the API on `127.0.0.1:8090`. Compose checks `/healthz` from inside the container.
+Memory limits: `api`, `worker-fast` and `aggregator` 128 MB each, `postgres` 512 MB, `kafka` 1 GB
+(about 1.9 GB in total). Every container has a read-only root filesystem (tmpfs where it must write),
+`no-new-privileges`, the `project=sitecard` label, and a healthcheck. Only the API publishes a port,
+`127.0.0.1:8090`. All five containers share the `internal` network, which has no internet access;
+only `api` (DNS checks) and `worker-fast` (fetching scanned sites) also join `egress`. Postgres and
+Kafka keep data in the named volumes `sitecard_pgdata` and `sitecard_kafkadata`. Never remove them.
 Scope any Docker cleanup to the `project=sitecard` label.
 
 ### VM setup
@@ -172,7 +178,10 @@ existing `multimodal-rag` site shares nginx with Sitecard.
    from `/etc/ssh/ssh_host_ed25519_key.pub` because the laptop's Windows `ssh-keyscan` is too old for
    the VM's key exchange. To rebuild it, use a trusted VM session and put the exact `DEPLOY_HOST`
    value, the key type, and the public key on one line.
-4. The GHCR package `ghcr.io/tarunkauxhik/sitecard-api` is public. The VM pulls it anonymously.
+4. The GHCR packages `sitecard-api`, `sitecard-worker-fast` and `sitecard-aggregator` under
+   `ghcr.io/tarunkauxhik/` are public. The VM pulls them anonymously. GHCR makes a new package
+   private, so after the first push of a new image set it to public in GitHub → Packages → the
+   package → Package settings → Change visibility.
 5. Cloudflare proxies the `api` A record to the VM and uses Full (strict) TLS. nginx uses
    `/etc/ssl/cloudflare/viratkohli.tech.pem` (mode `0644`) and
    `/etc/ssl/cloudflare/viratkohli.tech.key` (mode `0600`).
@@ -183,22 +192,56 @@ existing `multimodal-rag` site shares nginx with Sitecard.
    Run `sudo nginx -t && sudo systemctl reload nginx` after nginx changes. The VM already has ports
    80 and 443 open for nginx.
 
+7. Secrets live in `/opt/sitecard/env/` (owner `deploy`, mode `0700`), one file per service, each
+   mode `0600`. `deploy/env.example` lists every variable. Create them once as `ubuntu`. The
+   commands refuse to overwrite an existing file, because Postgres keeps the password it got on
+   its first start. The password comes from `openssl rand -base64 32` with `/`, `+` and `=`
+   removed, because those characters break `DATABASE_URL`. Type the VM public IP when asked; it
+   stays out of git because Cloudflare hides it.
+   ```bash
+   sudo install -d -o deploy -g deploy -m 0700 /opt/sitecard/env
+   sudo -u deploy bash -c 'set -euo pipefail -o noclobber
+   umask 077
+   cd /opt/sitecard/env
+   read -rp "VM public IP: " ip
+   pw=$(openssl rand -base64 32 | tr -d "/+=")
+   url="postgres://sitecard:$pw@postgres:5432/sitecard?sslmode=disable"
+   printf "POSTGRES_PASSWORD=%s
+" "$pw" >postgres.env
+   printf "DATABASE_URL=%s
+BLOCKED_IPS=%s
+" "$url" "$ip" >api.env
+   printf "BLOCKED_IPS=%s
+" "$ip" >worker-fast.env
+   printf "DATABASE_URL=%s
+" "$url" >aggregator.env'
+   sudo ls -l /opt/sitecard/env
+   ```
+   Each file must show `-rw------- deploy deploy`. Compose stops with `env file ... not found`
+   when one is missing.
+
 From the laptop, run `curl.exe -fsS https://api.viratkohli.tech/healthz` to check for `ok`.
 
 ### How a deploy works
 
 1. The forced SSH command supplies `SSH_ORIGINAL_COMMAND`. For a manual run, pass the SHA to
    `/opt/sitecard/deploy.sh <sha>`. The script accepts a 40-character hexadecimal commit SHA.
-2. Download `deploy/compose.prod.yaml` from that commit to `releases/<sha>.yaml` and pull the matching
-   GHCR image with `docker compose -p sitecard`.
-3. Check the `project=sitecard` label on existing containers in the Compose project. Start the API
-   with `docker compose -p sitecard up -d --wait`, then verify `/healthz` on the VM loopback address.
+2. Download `deploy/compose.prod.yaml` from that commit. Check that it renders with the env files,
+   that its services are exactly `aggregator api kafka postgres worker-fast`, and that all three
+   Sitecard images carry the SHA. Save it as `releases/<sha>.yaml` and pull its images with
+   `docker compose -p sitecard`.
+3. Check the `project=sitecard` label on existing containers in the Compose project. Start
+   `postgres` and `kafka` and wait until they are healthy (Kafka creates its topics on start).
+   Apply migrations with a one-off `docker compose run --rm --entrypoint /migrate api`. Start
+   `api`, `worker-fast` and `aggregator` with `up -d --wait`, then verify `/healthz` on the VM
+   loopback address.
 4. On success, append `<time> <sha> ok` to `/opt/sitecard/deploys.log`. On failure, restore the last
-   recorded successful release and exit 1. The first failed deployment reports that there is no
-   release to restore. Step 0 has no migrations.
+   recorded successful release and exit 1. A rollback starts the app services of that release's
+   manifest and does not run migrations. The first failed deployment reports that there is no
+   release to restore.
 
-Run `bash deploy/deploy_test.sh` to check SHA validation, rollback, and container label enforcement
-using simulated deploy commands.
+Run `bash deploy/deploy_test.sh` to check SHA validation, manifest checks, step order, rollback,
+and container label enforcement using simulated deploy commands.
 
 **Migration rule:** every migration must work with both the new and previous code (add first, use next
 deploy, remove later), so rollbacks never break.
@@ -210,7 +253,8 @@ deploy, remove later), so rollbacks never break.
 | LLM key (prod) | `/opt/sitecard/env/ai-reporter.env` | git, images, frontend, logs, other containers |
 | LLM key (dev) | `.env.local` (gitignored), separate key, low spend limit | git |
 | LLM key (CI evals) | GitHub Actions secret, third key, low limit | fork PRs |
-| DB / Redis passwords | per-service env files on VM | git |
+| DB / Redis passwords | per-service env files in `/opt/sitecard/env/` | git |
+| VM public IP (`BLOCKED_IPS`) | `api.env`, `worker-fast.env` | git (Cloudflare hides the origin) |
 | Deploy SSH key | GitHub Actions secret | anywhere else |
 | Deploy SSH host and pinned host key | GitHub Actions secrets | workflow files |
 
@@ -221,7 +265,11 @@ Never paste secrets into an AI chat. Never give an AI tool SSH access to the VM.
 | Need | Command |
 | --- | --- |
 | What's running | `docker ps --filter label=project=sitecard` |
-| API logs | `docker logs --tail=100 sitecard-api-1` |
+| Logs of one service | `docker logs --tail=100 -f sitecard-<service>-1` (`api`, `worker-fast`, `aggregator`, `postgres`, `kafka`) |
+| Kafka topics | `docker exec -e KAFKA_HEAP_OPTS=-Xmx128m sitecard-kafka-1 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list` |
+| Consumer lag | `docker exec -e KAFKA_HEAP_OPTS=-Xmx128m sitecard-kafka-1 /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --all-groups` (`LAG` column per partition) |
+| Recent scans | `docker exec sitecard-postgres-1 psql -U sitecard -d sitecard -c 'SELECT id, status, requested_at FROM scans ORDER BY requested_at DESC LIMIT 10'` |
+| Run migrations by hand | `cd /opt/sitecard && sudo -u deploy env IMAGE_SHA=<sha> docker compose -p sitecard --env-file /dev/null -f releases/<sha>.yaml run --rm --no-deps --entrypoint /migrate api` |
 | Deploy history | `sudo -u deploy cat /opt/sitecard/deploys.log` |
 | Roll back | `sudo -u deploy /opt/sitecard/deploy.sh <older-sha>` |
 | Resource use | `docker stats --no-stream` |
