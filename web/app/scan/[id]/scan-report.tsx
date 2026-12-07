@@ -18,7 +18,7 @@ const STATUS_TEXT: Record<ScanStatus, string> = {
 
 const CHECK_NAMES: Record<string, string> = {
   headers: "Security headers",
-  dns_tls: "DNS and TLS",
+  dns_tls: "SSL & DNS",
   tech: "Technology",
   perf: "Performance",
   screenshot: "Screenshot",

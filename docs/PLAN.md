@@ -174,7 +174,7 @@ Key rules:
   publish it again, so consumers must be idempotent even with Kafka producer idempotence enabled.
 - **At-least-once + idempotency:** the aggregator locks the scan row and inserts each
   `(scan_id, check)` once. It ignores duplicate deliveries and results for terminal scans.
-- **Completion:** fast scans expect `headers` in Step 1. Once all expected checks arrive, the scan
+- **Completion:** fast scans expect `headers` and `dns_tls`. Once all expected checks arrive, the scan
   is `done` if all succeeded, `partial` if some succeeded, and `failed` if none succeeded.
   `GET /v1/scans/{id}` includes the stored results in `checks`.
 - **Coalescing:** `SET inflight:{domain} {scan_id} NX EX 60`; a second caller joins the running scan.
@@ -277,7 +277,12 @@ and fragment during URL normalization.
   while the client is open and the context is active.
 - The headers check uses the final HTTP response. HTTP 5xx responses produce a `failed` result
   with the header findings. Fetch errors produce `failed`, `timeout`, or `blocked` results.
-  A publish failure goes through the consumer's retries.
+- The fast worker runs headers and DNS/TLS in parallel and publishes one result per check.
+  The handler succeeds after Kafka acknowledges both results. The DNS/TLS check verifies HTTPS on
+  port 443 against system roots and checks certificate expiry, TLS versions, the first HTTP response
+  on port 80, and IPv6 DNS answers. Each network step uses netguard and has its own timeout.
+  If either result still cannot be published after retries, the consumer sends the task to the
+  dead-letter queue and commits its offset after Kafka acknowledges the dead-letter record.
 - The outbox relay retries failed batches with exponential backoff up to 30 s and keeps the rows
   pending. It polls every 500 ms when healthy, with a 15 s deadline per transaction, and deletes
   published rows older than 24 h once an hour.

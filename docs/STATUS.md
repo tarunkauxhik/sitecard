@@ -64,12 +64,16 @@ Done:
   global caps. The API falls back to local counters during Redis outages. Browsers can read the
   `Retry-After` header on 429 responses, and the web app displays the wait in seconds.
 
+- Step 2 task 2 is implemented on `feat/tls-check`. Fast tasks publish independent `headers`
+  and `dns_tls` results. The aggregator waits for both, and the report labels them Security headers
+  and SSL & DNS. DNS/TLS probes use netguard for hostname lookup, HTTP, and raw TLS connections.
+
 Next:
 
 1. Before merging `feat/rate-limit`, verify the nginx Cloudflare-only path, install the updated
    `deploy.sh`, create `redis.env`, and add `REDIS_URL` and `TRUST_CF_CONNECTING_IP=true` to `api.env`.
    Follow `PLAYBOOK.md` section 6, VM setup step 8.
-2. Continue Step 2 with DNS/TLS and tech checks per `PLAN.md` section 11.
+2. Continue Step 2 with tech checks per `PLAN.md` section 11.
 
 Open problems:
 
@@ -80,8 +84,7 @@ Open problems:
 - Vercel preview deployments (`*.vercel.app`) are not in `ALLOWED_ORIGINS`, so they cannot start
   scans.
 
-Last session (2026-12-07), `feat/rate-limit`. `task test` with real Redis, `task lint`,
-`bash deploy/deploy_test.sh`, and the web production build passed. The local API accepted five POSTs
-and returned 429 with `Retry-After: 60` and CORS on the sixth. Redis recorded five admissions and
-Postgres stored five scans. The production Redis Compose service passed its healthcheck and required
-authentication in an isolated local Docker project.
+Verification (2026-12-07), `feat/tls-check`. `task test` with local Postgres, Kafka, and Redis,
+`task lint`, and the web production build passed. A local scan of `github.com` reached `done`
+with both checks and one fast-task offset advance. The local report route responded and the built
+report bundle contained both labels. Browser access was unavailable.

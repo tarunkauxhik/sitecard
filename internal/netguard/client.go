@@ -20,7 +20,7 @@ func NewHTTPClient() *http.Client { return defaultGuard.NewHTTPClient() }
 func (g *Guard) NewHTTPClient() *http.Client {
 	return &http.Client{
 		Transport: &guardedTransport{&http.Transport{
-			DialContext:           g.dialContext,
+			DialContext:           g.DialContext,
 			ForceAttemptHTTP2:     true,
 			TLSHandshakeTimeout:   5 * time.Second,
 			ResponseHeaderTimeout: 10 * time.Second,
@@ -44,14 +44,15 @@ func (g *Guard) newDialer() *net.Dialer {
 	}
 }
 
-func (g *Guard) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
+// DialContext opens a TCP connection to a checked hostname on port 80 or 443.
+func (g *Guard) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
-	if err != nil || !webPort(port) {
+	if err != nil || !webPort(port) || (network != "tcp" && network != "tcp4" && network != "tcp6") {
 		return nil, &Error{Code: BlockedHost}
 	}
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
-	addrs, err := g.lookupHost(ctx, host)
+	addrs, err := g.LookupHost(ctx, host)
 	if err != nil {
 		return nil, err
 	}

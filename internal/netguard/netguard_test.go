@@ -189,6 +189,48 @@ func TestDialerControl(t *testing.T) {
 	}
 }
 
+func TestGuardDialContext(t *testing.T) {
+	public := netip.MustParseAddr("8.8.8.8")
+	private := netip.MustParseAddr("127.0.0.1")
+	for _, tt := range []struct {
+		network string
+		address string
+		answers []netip.Addr
+		blocked []netip.Addr
+		code    Code
+	}{
+		{"tcp", "example.com:444", nil, nil, BlockedHost},
+		{"unix", "example.com:443", nil, nil, BlockedHost},
+		{"tcp", "127.0.0.1:443", nil, nil, BlockedHost},
+		{"tcp", "example.com:443", []netip.Addr{public, private}, nil, BlockedHost},
+		{"tcp", "example.com:443", []netip.Addr{public}, []netip.Addr{public}, BlockedHost},
+		{"tcp", "example.com:443", []netip.Addr{}, nil, DNSFailed},
+	} {
+		t.Run(tt.address+"/"+string(tt.code), func(t *testing.T) {
+			called := false
+			guard := New(Config{Blocklist: tt.blocked, Resolver: resolverFunc(func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+				called = true
+				if network != "ip" || host != "example.com" {
+					t.Errorf("unexpected lookup: %s %s", network, host)
+				}
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 2*time.Second {
+					t.Errorf("unexpected DNS deadline: %v", deadline)
+				}
+				return tt.answers, nil
+			})})
+			conn, err := guard.DialContext(t.Context(), tt.network, tt.address)
+			if conn != nil {
+				_ = conn.Close()
+				t.Fatal("unexpected connection")
+			}
+			checkCode(t, err, tt.code)
+			if called != (tt.answers != nil) {
+				t.Errorf("resolver called = %t", called)
+			}
+		})
+	}
+}
+
 func TestHTTPClientRefusesLoopback(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("request reached the loopback server")
