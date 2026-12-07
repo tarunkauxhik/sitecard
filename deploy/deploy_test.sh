@@ -40,18 +40,20 @@ case "$*" in
     if [[ $IMAGE_SHA == "${API_ONLY_SHA:-}" ]]; then
       printf 'api\n'
     elif [[ $IMAGE_SHA == "${NO_AGGREGATOR_SHA:-}" ]]; then
-      printf '%s\n' postgres kafka api worker-fast
-    else
+      printf '%s\n' postgres kafka redis api worker-fast
+    elif [[ $IMAGE_SHA == "${NO_REDIS_SHA:-}" ]]; then
       printf '%s\n' postgres kafka api worker-fast aggregator
+    else
+      printf '%s\n' postgres kafka redis api worker-fast aggregator
     fi
     ;;
   'config --images')
     printf '%s\n' "$registry/sitecard-api:$IMAGE_SHA" "$registry/sitecard-worker-fast:${WORKER_TAG:-$IMAGE_SHA}" \
-      "$registry/sitecard-aggregator:$IMAGE_SHA" postgres:16-alpine apache/kafka:4.4.0
+      "$registry/sitecard-aggregator:$IMAGE_SHA" postgres:16-alpine apache/kafka:4.4.0 redis:7-alpine
     ;;
   pull) printf 'pull %s\n' "$IMAGE_SHA" >>calls ;;
   'pull --policy missing') printf 'pull-missing %s\n' "$IMAGE_SHA" >>calls ;;
-  'up -d --wait --wait-timeout 150 --pull never postgres kafka') printf 'infra %s\n' "$IMAGE_SHA" >>calls ;;
+  'up -d --wait --wait-timeout 150 --pull never postgres kafka redis') printf 'infra %s\n' "$IMAGE_SHA" >>calls ;;
   'run --rm --no-deps --pull never --entrypoint /migrate api')
     printf 'migrate %s\n' "$IMAGE_SHA" >>calls
     [[ $IMAGE_SHA != "${FAIL_MIGRATE_SHA:-}" ]]
@@ -116,6 +118,8 @@ expect_calls "pull $bad" "infra $bad" "migrate $bad" "pull-missing $good" "up $g
 expect_failure 1 "Sitecard restored to $good." env WORKER_TAG="$good" bash deploy.sh "$bad"
 expect_calls "pull-missing $good" "up $good $apps"
 expect_failure 1 "Sitecard restored to $good." env NO_AGGREGATOR_SHA="$bad" bash deploy.sh "$bad"
+expect_calls "pull-missing $good" "up $good $apps"
+expect_failure 1 "Sitecard restored to $good." env NO_REDIS_SHA="$bad" bash deploy.sh "$bad"
 expect_calls "pull-missing $good" "up $good $apps"
 expect_failure 1 "Sitecard restored to $good." env CONFIG_FAIL=1 bash deploy.sh "$bad"
 expect_calls "pull-missing $good" "up $good $apps"

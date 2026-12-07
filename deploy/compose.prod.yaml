@@ -113,6 +113,34 @@ services:
       start_interval: 10s
       retries: 3
 
+  redis:
+    <<: *sitecard
+    image: redis:7-alpine
+    user: redis
+    env_file:
+      - ${SITECARD_ENV_DIR:-/opt/sitecard/env}/redis.env
+    # Read the password from stdin so it stays out of the process arguments.
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        case "$${REDIS_PASSWORD:?missing Redis password}" in
+          *[!0-9a-fA-F]*) exit 1 ;;
+        esac
+        exec redis-server - --save '' --appendonly no --maxmemory 200mb --maxmemory-policy volatile-lru <<EOF
+        requirepass $$REDIS_PASSWORD
+        EOF
+    tmpfs:
+      - /data:mode=1777
+    networks: [internal]
+    mem_limit: 256m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+
   api:
     <<: *sitecard
     image: ghcr.io/tarunkauxhik/sitecard-api:${IMAGE_SHA:?set IMAGE_SHA to the release SHA}
@@ -132,6 +160,8 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      redis:
+        condition: service_started
     healthcheck:
       test: ["CMD", "/healthcheck"]
       interval: 5s

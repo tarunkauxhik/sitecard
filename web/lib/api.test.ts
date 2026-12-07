@@ -53,4 +53,14 @@ describe("startScan", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(body("blocked_host", "Blocked."), { status: 422 })));
     await expect(startScan("127.0.0.1")).rejects.toMatchObject({ code: "blocked_host" });
   });
+
+  it("shows the API's Retry-After on a rate-limited scan", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(body("rate_limited", "Too many scans."), {
+      status: 429,
+      headers: { "Retry-After": "27" },
+    })));
+    await expect(startScan("example.com")).rejects.toEqual(
+      new ApiError("rate_limited", "Too many scans. Try again in 27 seconds."),
+    );
+  });
 });
