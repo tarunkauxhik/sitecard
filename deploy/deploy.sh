@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+# An empty SSH command is invalid even if a positional argument is present.
+sha=${SSH_ORIGINAL_COMMAND-${1-}}
+if [[ ! $sha =~ ^[0-9a-fA-F]{40}$ ]]; then
+  printf 'Expected a 40-character hexadecimal commit SHA.\n' >&2
+  exit 2
+fi
+sha=${sha,,}
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+umask 077
+exec 9>deploy.lock
+if ! flock -w 120 9; then
+  printf 'Could not acquire the Sitecard deploy lock.\n' >&2
+  exit 1
+fi
+
+image=ghcr.io/tarunkauxhik/sitecard-api
+last_ok=
+if [[ -f deploys.log ]]; then
+  last_ok=$(awk '$3 == "ok" && length($2) == 40 && $2 ~ /^[0-9a-f]+$/ { sha = $2 } END { print sha }' deploys.log)
+fi
+
+compose() {
+  local release=$1 config=$2
+  shift 2
+  IMAGE_SHA="$release" COMPOSE_REMOVE_ORPHANS=false timeout 180 \
+    docker compose -p sitecard --env-file /dev/null -f "$config" "$@"
+}
+
+start_release() {
+  local body
+  # Compose selects containers by its project label. Check Sitecard's label as well.
+  if ! docker container ls --all --filter 'label=com.docker.compose.project=sitecard' \
+      --format '{{.Label "project"}}' | awk '$0 != "sitecard" { bad = 1 } END { exit bad }'; then
+    printf 'Cannot verify that all containers in Compose project sitecard carry project=sitecard.\n' >&2
+    return 1
+  fi
+
+  compose "$1" "releases/$1.yaml" up -d --wait --wait-timeout 45 --pull never --no-deps api &&
+    body=$(curl --fail --silent --show-error --noproxy '*' --max-time 5 http://127.0.0.1:8090/healthz) &&
+    [[ $body == ok ]]
+}
+
+mkdir -p releases
+manifest=$(mktemp releases/.compose.XXXXXX)
+trap 'rm -f -- "$manifest"' EXIT
+
+if curl --fail --silent --show-error --connect-timeout 5 --max-time 30 \
+    --output "$manifest" "https://raw.githubusercontent.com/tarunkauxhik/sitecard/$sha/deploy/compose.prod.yaml" &&
+    services=$(compose "$sha" "$manifest" config --services) &&
+    [[ $services == api ]] &&
+    release_image=$(compose "$sha" "$manifest" config --images) &&
+    [[ $release_image == "$image:$sha" ]] &&
+    mv -- "$manifest" "releases/$sha.yaml" &&
+    compose "$sha" "releases/$sha.yaml" pull api &&
+    start_release "$sha" &&
+    printf '%s %s ok\n' "$(date -u +%FT%TZ)" "$sha" >>deploys.log; then
+  printf 'Deployed Sitecard API at %s.\n' "$sha"
+  exit 0
+fi
+
+if [[ -z $last_ok ]]; then
+  printf 'Deployment of %s failed. No successful deployment is recorded for rollback.\n' "$sha" >&2
+  exit 1
+fi
+
+printf 'Deployment of %s failed. Restoring %s.\n' "$sha" "$last_ok" >&2
+if [[ -f releases/$last_ok.yaml ]] &&
+    { docker image inspect "$image:$last_ok" >/dev/null 2>&1 ||
+      compose "$last_ok" "releases/$last_ok.yaml" pull api; } &&
+    start_release "$last_ok"; then
+  printf 'Sitecard API restored to %s.\n' "$last_ok" >&2
+else
+  printf 'Rollback to %s failed. Check the Sitecard API on the VM.\n' "$last_ok" >&2
+fi
+exit 1

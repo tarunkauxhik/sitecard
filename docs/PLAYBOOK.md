@@ -115,21 +115,15 @@ Everything runs natively on Windows. Docker only runs Kafka, Postgres and Redis 
 ## 6. Deploying
 
 Frontend → Vercel (auto deploy, preview per PR). Backend → the Oracle VM as Docker Compose project
-`sitecard` in `/opt/sitecard`, behind the existing nginx and Cloudflare. CI deploys every green
-merge to `main`.
+`sitecard` in `/opt/sitecard`, behind the existing nginx and Cloudflare. After checks pass on a push
+to `main`, CI publishes the ARM64 image to GHCR with the full commit SHA as its tag. A separate job
+deploys that SHA over SSH. GitHub Actions and the VM serialize deployments.
 
 **VM facts (checked):** aarch64, 2 CPU, 11 GiB RAM (~9 GiB free), 2 GiB swap, 68 GB disk free,
 Docker 29.8, Compose v5.6, nginx 1.24. Ports in use: 22, 80, 443, 3000, 3001, 3389, 6333, 8000.
-**Sitecard api uses 127.0.0.1:8090.**
-
-**Memory limits per container** (total ≈ 4 GB of ~9 GB free): api 128M, worker-fast 128M,
-aggregator 128M, ai-reporter 192M, worker-browser 1.5G, egress proxy 64M, Kafka 1G (heap 512M),
-Postgres 512M, Redis 256M.
-
-**Isolation:** network `internal` (`internal: true`, no internet) for all services + Kafka + Postgres + Redis;
-network `egress` only for api, worker-fast, ai-reporter, proxy. worker-browser is on `internal` only,
-so the proxy is its only way out. Only api publishes a port. Docker cleanup filters by label
-`project=sitecard` so other projects are never touched.
+Step 0 runs only the API, with a 128 MB limit, a read-only filesystem, and a nonroot user. Docker
+publishes the API on `127.0.0.1:8090`. Compose checks `/healthz` from inside the container.
+Scope any Docker cleanup to the `project=sitecard` label.
 
 ### One-time VM setup (by hand, before the first deploy)
 
@@ -139,14 +133,18 @@ Check first, change second. Nothing here touches other projects.
    ```bash
    id deploy || sudo adduser --disabled-password --gecos "" deploy
    sudo usermod -aG docker deploy
-   sudo mkdir -p /opt/sitecard/env && sudo chown -R deploy:deploy /opt/sitecard && sudo chmod 700 /opt/sitecard/env
+   sudo install -d -o deploy -g deploy -m 0750 /opt/sitecard
    ```
-2. CI's SSH key, allowed to run only the deploy script. On the laptop: `ssh-keygen -t ed25519 -f $HOME\.ssh\sitecard_deploy` (press Enter twice for no passphrase).
-   On the VM, one line in `/home/deploy/.ssh/authorized_keys`:
-   `command="/opt/sitecard/deploy.sh",no-port-forwarding,no-pty,no-agent-forwarding ssh-ed25519 AAAA... ci-deploy`
-   Put the private key in GitHub → Settings → Secrets → `DEPLOY_SSH_KEY`.
-3. Env files in `/opt/sitecard/env/`, mode 600, one per service. The LLM key goes only in `ai-reporter.env`.
-   Passwords: `openssl rand -base64 32`.
+2. Tarun copies `deploy/deploy.sh` to `/opt/sitecard/deploy.sh` and sets mode `0755`. CI sends the
+   release SHA to the installed script. Generate the CI SSH key on the laptop with
+   `ssh-keygen -t ed25519 -f $HOME\.ssh\sitecard_deploy` (press Enter twice for no passphrase).
+   Add its public key to `/home/deploy/.ssh/authorized_keys` with this prefix:
+   `restrict,command="/opt/sitecard/deploy.sh" ssh-ed25519 AAAA... ci-deploy`
+3. Set the repository secrets `DEPLOY_HOST` (the VM SSH host), `DEPLOY_SSH_KEY` (the CI private key),
+   and `DEPLOY_KNOWN_HOSTS` (the full `known_hosts` entry with the VM host key verified through a
+   trusted console). Allow the deploy user to pull `ghcr.io/tarunkauxhik/sitecard-api`. For anonymous
+   pulls, make the GHCR package public after the first publish. For a private package, log in to GHCR
+   on the VM as `deploy` with a credential that has package read access.
 4. Cloudflare: `A` record `api` → VM IP, proxied; SSL mode Full (strict); Origin Certificate saved as
    `/etc/ssl/cloudflare/origin.pem` + `origin.key` (key mode 600).
 5. nginx: add the server block below as `/etc/nginx/sites-available/sitecard-api`, link it, then
@@ -178,11 +176,20 @@ server {
 }
 ```
 
-### How a deploy works (`/opt/sitecard/deploy.sh <sha>`)
+### How a deploy works
 
-1. Validate the SHA. 2. Download `deploy/compose.prod.yaml` for that SHA from GitHub.
-3. `docker compose pull`. 4. Run DB migrations. 5. `docker compose up -d --wait` (waits for health checks).
-6. On success, append `<time> <sha> ok` to `deploys.log`; on failure, redeploy the last `ok` SHA and exit 1.
+1. The forced SSH command supplies `SSH_ORIGINAL_COMMAND`. For a manual run, pass the SHA to
+   `/opt/sitecard/deploy.sh <sha>`. The script accepts a 40-character hexadecimal commit SHA.
+2. Download `deploy/compose.prod.yaml` from that commit to `releases/<sha>.yaml` and pull the matching
+   GHCR image with `docker compose -p sitecard`.
+3. Check the `project=sitecard` label on existing containers in the Compose project. Start the API
+   with `docker compose -p sitecard up -d --wait`, then verify `/healthz` on the VM loopback address.
+4. On success, append `<time> <sha> ok` to `/opt/sitecard/deploys.log`. On failure, restore the last
+   recorded successful release and exit 1. The first failed deployment reports that there is no
+   release to restore. Step 0 has no migrations.
+
+Run `bash deploy/deploy_test.sh` to check SHA validation, rollback, and container label enforcement
+using simulated deploy commands.
 
 **Migration rule:** every migration must work with both the new and previous code (add first, use next
 deploy, remove later), so rollbacks never break.
@@ -196,6 +203,7 @@ deploy, remove later), so rollbacks never break.
 | LLM key (CI evals) | GitHub Actions secret, third key, low limit | fork PRs |
 | DB / Redis passwords | per-service env files on VM | git |
 | Deploy SSH key | GitHub Actions secret | anywhere else |
+| Deploy SSH host and pinned host key | GitHub Actions secrets | workflow files |
 
 Never paste secrets into an AI chat. Never give an AI tool SSH access to the VM.
 
@@ -203,11 +211,10 @@ Never paste secrets into an AI chat. Never give an AI tool SSH access to the VM.
 
 | Need | Command |
 | --- | --- |
-| What's running | `cd /opt/sitecard && docker compose -f compose.prod.yaml ps` |
-| Logs | `docker compose -f compose.prod.yaml logs -f --tail=100 api` |
-| Deploy history | `cat /opt/sitecard/deploys.log` |
+| What's running | `docker ps --filter label=project=sitecard` |
+| API logs | `docker logs --tail=100 sitecard-api-1` |
+| Deploy history | `sudo -u deploy cat /opt/sitecard/deploys.log` |
 | Roll back | `sudo -u deploy /opt/sitecard/deploy.sh <older-sha>` |
-| Free memory | `docker compose -f compose.prod.yaml stop worker-browser` |
 | Resource use | `docker stats --no-stream` |
 | Frontend rollback | Vercel → Deployments → previous → Promote |
 
