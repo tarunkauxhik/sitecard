@@ -1,0 +1,21 @@
+name: sitecard
+
+services:
+  api:
+    image: ghcr.io/tarunkauxhik/sitecard-api:${IMAGE_SHA:?set IMAGE_SHA to the release SHA}
+    environment:
+      API_ADDR: 0.0.0.0:8090
+    ports:
+      - "127.0.0.1:8090:8090"
+    mem_limit: 128m
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      project: sitecard
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
