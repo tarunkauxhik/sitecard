@@ -22,6 +22,11 @@ tasks:
     cmds:
       - air
 
+  worker-fast:
+    desc: Run the fast scan worker
+    cmds:
+      - go run ./services/worker-fast/cmd/worker-fast
+
   migrate:
     desc: Apply Postgres migrations using DATABASE_URL
     cmds:

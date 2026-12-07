@@ -30,15 +30,18 @@ Done:
   `DATABASE_URL` and `KAFKA_BROKERS` are set. The relay marks a batch after broker acknowledgments,
   retries pending rows after errors, and prunes published rows after 24 hours. `task kafka:tail`
   prints new messages from a local topic.
+- Step 1 task 3 is implemented locally. `task worker-fast` consumes fast tasks, checks the final
+  response through netguard, and publishes a `headers` result to `scan.results`. Kafka offsets
+  commit after the result or DLQ record is acknowledged. Invalid tasks go directly to the DLQ.
 
 Next:
 
 1. Verify the Go job with Postgres 16 and Kafka in GitHub CI after the repo owner pushes the changes.
-2. Implement the `worker-fast` headers check and have the aggregator complete the scan.
+2. Implement the aggregator to consume `scan.results`, upsert the headers findings, and complete the scan.
 3. Build a plain report page and ship the end-to-end scan flow to production.
 
 Open problems: the hosted CI run with Postgres and Kafka is pending a push by the repo owner.
 
 Last session (2026-12-07): `task test` passed with the separate `sitecard_test` database and local
-Kafka broker. `task lint` passed. A local POST returned 202, its matching record reached
-`task kafka:tail TOPIC=scan.tasks.fast` in 567 ms, and the outbox row had `published_at` set.
+Kafka broker. `task lint` passed. A local scan of `github.com` returned HTTP 202 and produced a
+matching `headers` result with status `ok` and seven findings in `task kafka:tail TOPIC=scan.results`.

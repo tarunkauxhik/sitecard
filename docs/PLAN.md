@@ -174,8 +174,8 @@ Key rules:
 - **Deadline:** 30 s per scan; missing checks become "not available", never a blank page.
 - **At-least-once:** consumers commit offsets only after their work is saved. A crash means the
   message is delivered again after the group rebalances, which idempotency makes harmless.
-- **Poison messages:** a message that keeps failing is retried in-process (3 times, backoff), then sent
-  to `<topic>.dlq` and committed, so one bad message never blocks a partition.
+- **Poison messages:** invalid fast tasks go straight to `scan.tasks.fast.dlq`. The Go consumer
+  commits the task after Kafka acknowledges its result or DLQ record.
 
 ### Kafka topics
 
@@ -226,7 +226,7 @@ and fragment during URL normalization.
 | `version` | const 1 | |
 | `scan_id` | uuid | |
 | `check` | `headers` \| `dns_tls` \| `tech` \| `perf` \| `screenshot` | |
-| `status` | `ok` \| `failed` \| `timeout` \| `blocked` | `blocked` = bot-protection page |
+| `status` | `ok` \| `failed` \| `timeout` \| `blocked` | `blocked` includes netguard policy rejections and bot protection |
 | `duration_ms` | int ≥ 0 | |
 | `error` | string, optional | |
 | `findings[]` | `{id, severity, title, evidence?}` | severity: critical, warning, info, pass; id stable, e.g. `headers.hsts_missing` |
@@ -255,7 +255,12 @@ and fragment during URL normalization.
 
 ### Failure handling
 - Timeouts: 10 s per fast check, 25 s Lighthouse, 30 s per scan → partial report.
-- Consumer retries use backoff and jitter, with at most 3 attempts before sending to `<topic>.dlq`.
+- The Go Kafka consumer retries handler failures after 100 ms, 400 ms, and 1.6 s, then writes to
+  `<topic>.dlq` with an `error` header. It holds rebalances during processing and commits only
+  finished work when partitions are revoked.
+- The headers check uses the final HTTP response. HTTP 5xx responses produce a `failed` result
+  with the header findings. Fetch errors produce `failed`, `timeout`, or `blocked` results.
+  A publish failure goes through the consumer's retries.
 - The outbox relay retries failed batches with exponential backoff up to 30 s and keeps the rows
   pending. It polls every 500 ms when healthy, with a 15 s deadline per transaction, and deletes
   published rows older than 24 h once an hour.
@@ -393,7 +398,7 @@ LLM tokens/cost/fallbacks; JSON logs with `scan_id` + `trace_id`. Alerts to Tele
 - **Step 2 – More checks, live progress:** DNS/TLS + tech checks, scoring v1, SSE progress, full SSRF
   test table, rate limiting with real client IP.
 - **Step 3 – Slow path + caching:** worker-browser behind egress proxy, queue position, deadlines,
-  partial reports, retries, DLQ topics, bot-protection detection, report cache, coalescing, Bloom filter.
+  partial reports, browser retries and DLQ handling, bot-protection detection, report cache, coalescing, Bloom filter.
 - **Step 4 – AI + real UI:** ai-reporter with guardrails + evals, landing + report pages to the design
   rules, responsive, history.
 - **Step 5 – Hardening:** tracing, dashboards, alerts, k6 + chaos numbers, API keys + docs, backups.
