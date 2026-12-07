@@ -22,6 +22,11 @@ tasks:
     cmds:
       - air
 
+  migrate:
+    desc: Apply Postgres migrations using DATABASE_URL
+    cmds:
+      - go run ./cmd/migrate
+
   test:
     desc: Run Go and contract tests (same as CI)
     cmds:

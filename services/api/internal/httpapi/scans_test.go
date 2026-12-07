@@ -1,0 +1,233 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tarunkauxhik/sitecard/internal/db"
+	"github.com/tarunkauxhik/sitecard/internal/netguard"
+)
+
+type fakeStore struct {
+	create func(context.Context, string, db.Scan) error
+	get    func(context.Context, string) (db.Scan, error)
+}
+
+func (f fakeStore) CreateScan(ctx context.Context, domain string, scan db.Scan) error {
+	return f.create(ctx, domain, scan)
+}
+
+func (f fakeStore) GetScan(ctx context.Context, id string) (db.Scan, error) {
+	return f.get(ctx, id)
+}
+
+type resolverFunc func(context.Context, string, string) ([]netip.Addr, error)
+
+func (f resolverFunc) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	return f(ctx, network, host)
+}
+
+func TestPostScan(t *testing.T) {
+	const acceptedURL = `{"url":"EXAMPLE.COM/path?query=secret#fragment"}`
+	const internalError = "database internal details"
+	tests := []struct {
+		name, mediaType, body string
+		want                  int
+		code                  string
+		chunked               bool
+	}{
+		{"accepted", "application/json; charset=utf-8", acceptedURL, 202, "", false},
+		{"exactly 4 KB", "application/json", acceptedURL + strings.Repeat(" ", 4096-len(acceptedURL)), 202, "", true},
+		{"missing content type", "", acceptedURL, 415, "unsupported_media_type", false},
+		{"wrong content type", "text/plain", acceptedURL, 415, "unsupported_media_type", false},
+		{"oversized", "application/json", acceptedURL + strings.Repeat(" ", 4096), 413, "body_too_large", false},
+		{"oversized chunked", "application/json", acceptedURL + strings.Repeat(" ", 4096), 413, "body_too_large", true},
+		{"malformed", "application/json", `{`, 400, "invalid_json", false},
+		{"unknown field", "application/json", `{"url":"example.com","typo":1}`, 400, "invalid_json", false},
+		{"wrong case field", "application/json", `{"URL":"example.com"}`, 400, "invalid_json", false},
+		{"trailing value", "application/json", acceptedURL + ` {}`, 400, "invalid_json", false},
+		{"missing URL", "application/json", `{}`, 400, "invalid_url", false},
+		{"invalid URL", "application/json", `{"url":"file:///etc/passwd"}`, 400, "invalid_url", false},
+		{"blocked by policy", "application/json", `{"url":"blocked.example"}`, 422, "blocked_host", false},
+		{"blocked by config", "application/json", `{"url":"configured.example"}`, 422, "blocked_host", false},
+		{"DNS failure", "application/json", `{"url":"unresolved.example"}`, 422, "dns_failed", false},
+		{"store failure", "application/json", acceptedURL, 503, "unavailable", false},
+		{"missing database", "application/json", acceptedURL, 503, "not_configured", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var stored db.Scan
+			var store ScanStore = fakeStore{create: func(ctx context.Context, domain string, scan db.Scan) error {
+				stored = scan
+				if domain != "example.com" || scan.URL != "https://example.com/path" || scan.Status != "queued" {
+					t.Fatalf("domain = %q, scan = %+v", domain, scan)
+				}
+				if scan.DeadlineAt.Sub(scan.RequestedAt) != 30*time.Second || scan.DeadlineAt.Location() != time.UTC {
+					t.Fatalf("incorrect scan deadline: %+v", scan)
+				}
+				deadline, ok := ctx.Deadline()
+				if remaining := time.Until(deadline); !ok || remaining <= 0 || remaining > 5*time.Second {
+					t.Fatalf("store deadline remaining = %s", remaining)
+				}
+				if tc.code == "unavailable" {
+					return errors.New(internalError)
+				}
+				return nil
+			}}
+			if tc.code == "not_configured" {
+				store = nil
+			}
+			guard := netguard.New(netguard.Config{
+				Blocklist: []netip.Addr{netip.MustParseAddr("8.8.4.4")},
+				Resolver: resolverFunc(func(_ context.Context, _, host string) ([]netip.Addr, error) {
+					switch host {
+					case "blocked.example":
+						return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+					case "configured.example":
+						return []netip.Addr{netip.MustParseAddr("8.8.4.4")}, nil
+					case "unresolved.example":
+						return nil, errors.New("resolver internal details")
+					case "example.com":
+						return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+					default:
+						t.Fatalf("unexpected DNS lookup for %q", host)
+						return nil, nil
+					}
+				}),
+			})
+			var logs strings.Builder
+			logger := slog.New(slog.NewJSONHandler(&logs, nil))
+			req := httptest.NewRequest(http.MethodPost, "/v1/scans", strings.NewReader(tc.body))
+			if tc.chunked {
+				req.ContentLength = -1
+			}
+			req.Header.Set("Content-Type", tc.mediaType)
+			rec := httptest.NewRecorder()
+			NewRouter(store, guard, logger).ServeHTTP(rec, req)
+
+			checkJSONResponse(t, rec, tc.want, tc.code)
+			switch tc.want {
+			case http.StatusAccepted:
+				var body struct {
+					ID     string `json:"scan_id"`
+					Status string `json:"status"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				if body.ID == "" || body.ID != stored.ID || body.Status != "queued" || rec.Header().Get("Location") != "/v1/scans/"+stored.ID {
+					t.Fatalf("body = %s, Location = %q, stored ID = %q", rec.Body, rec.Header().Get("Location"), stored.ID)
+				}
+			default:
+				if tc.code == "unavailable" {
+					if stored.ID == "" || !strings.Contains(logs.String(), `"scan_id":"`+stored.ID+`"`) || strings.Contains(rec.Body.String(), internalError) {
+						t.Fatalf("body = %s, logs = %s", rec.Body, &logs)
+					}
+				} else if stored.ID != "" {
+					t.Fatalf("rejected request reached the store: %+v", stored)
+				}
+			}
+		})
+	}
+}
+
+func TestPostScanCancelsSlowStore(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	store := fakeStore{create: func(ctx context.Context, _ string, _ db.Scan) error {
+		cancel()
+		<-ctx.Done()
+		return ctx.Err()
+	}}
+	guard := netguard.New(netguard.Config{Resolver: resolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+	})})
+	req := httptest.NewRequest(http.MethodPost, "/v1/scans", strings.NewReader(`{"url":"example.com"}`)).WithContext(ctx)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	NewRouter(store, guard, slog.New(slog.NewJSONHandler(io.Discard, nil))).ServeHTTP(rec, req)
+	checkJSONResponse(t, rec, 503, "unavailable")
+}
+
+func TestGetScan(t *testing.T) {
+	const id = "0542dee4-6893-46e3-858f-ce12a8375d66"
+	const internalError = "database internal details"
+	requested := time.Date(2026, 12, 7, 1, 2, 3, 0, time.UTC)
+	completed := requested.Add(time.Second)
+	for _, tc := range []struct {
+		name, id, code string
+		want           int
+		storeErr       error
+		completed      *time.Time
+	}{
+		{"queued", id, "", 200, nil, nil},
+		{"done", id, "", 200, nil, &completed},
+		{"bad UUID", "not-a-uuid", "invalid_scan_id", 400, nil, nil},
+		{"bad UUID separators", "0542dee4_6893_46e3_858f_ce12a8375d66", "invalid_scan_id", 400, nil, nil},
+		{"unknown", id, "not_found", 404, db.ErrScanNotFound, nil},
+		{"store failure", id, "unavailable", 503, errors.New(internalError), nil},
+		{"missing database", id, "not_configured", 503, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var store ScanStore
+			if tc.code != "not_configured" {
+				store = fakeStore{get: func(_ context.Context, gotID string) (db.Scan, error) {
+					if gotID != id {
+						t.Fatalf("unexpected lookup for %q", gotID)
+					}
+					return db.Scan{ID: id, URL: "https://example.com", Status: tc.name, RequestedAt: requested, CompletedAt: tc.completed}, tc.storeErr
+				}}
+			}
+			var logs strings.Builder
+			rec := httptest.NewRecorder()
+			NewRouter(store, nil, slog.New(slog.NewJSONHandler(&logs, nil))).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/scans/"+tc.id, nil))
+			checkJSONResponse(t, rec, tc.want, tc.code)
+			if tc.code == "unavailable" && (!strings.Contains(logs.String(), `"scan_id":"`+id+`"`) || strings.Contains(rec.Body.String(), internalError)) {
+				t.Fatalf("body = %s, logs = %s", rec.Body, &logs)
+			}
+			if tc.want == http.StatusOK {
+				want := map[string]any{"scan_id": id, "url": "https://example.com", "status": tc.name, "requested_at": requested.Format(time.RFC3339), "completed_at": nil}
+				if tc.completed != nil {
+					want["completed_at"] = tc.completed.Format(time.RFC3339)
+				}
+				var got map[string]any
+				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+					t.Fatal(err)
+				}
+				if len(got) != len(want) {
+					t.Fatalf("body = %s, want fields %v", rec.Body, want)
+				}
+				for key, value := range want {
+					if gotValue, ok := got[key]; !ok || gotValue != value {
+						t.Fatalf("body[%q] = %v, want %v", key, gotValue, value)
+					}
+				}
+			}
+		})
+	}
+}
+
+func checkJSONResponse(t *testing.T, rec *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	if rec.Code != status || rec.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("response = %d %s %s, want %d JSON", rec.Code, rec.Header().Get("Content-Type"), rec.Body, status)
+	}
+	if code == "" {
+		return
+	}
+	var body struct {
+		Error struct{ Code, Message string }
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Error.Code != code || body.Error.Message == "" {
+		t.Fatalf("error response = %s, want code %q and message", rec.Body, code)
+	}
+}
