@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,7 +57,8 @@ func TestWorkerPublishesFinalResponse(t *testing.T) {
 	if !reflect.DeepEqual(ids, want) {
 		t.Fatalf("findings came from the wrong response: %v", ids)
 	}
-	validateResult(t, pub.value)
+	validateResult(t, pub.values["headers"])
+	validateResult(t, pub.values["dns_tls"])
 }
 
 func TestWorkerLimitsBodyReadAndCloses(t *testing.T) {
@@ -129,7 +131,7 @@ func TestWorkerPublishesFetchFailures(t *testing.T) {
 			if result.Status != tt.status || result.Error != tt.message || result.Findings == nil || len(result.Findings) != 0 {
 				t.Fatalf("unexpected result: %+v", result)
 			}
-			validateResult(t, pub.value)
+			validateResult(t, pub.values["headers"])
 		})
 	}
 }
@@ -159,6 +161,97 @@ func TestWorkerDistinguishesPoisonFromPublishFailure(t *testing.T) {
 	if err := w.Handle(t.Context(), valid); !errors.Is(err, publishErr) || errors.Is(err, bus.ErrPoison) {
 		t.Fatalf("expected retryable publish failure, got %v", err)
 	}
+	if pub.calls != 2 {
+		t.Fatalf("attempted %d publishes after broker failure, want 2", pub.calls)
+	}
+}
+
+func TestWorkerWaitsForBothPublishAcknowledgments(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	headersStarted := make(chan struct{})
+	dnsStarted := make(chan struct{})
+	published := make(chan Result, 2)
+	ack := make(chan struct{})
+	pub := publishFunc(func(ctx context.Context, topic, key string, value []byte) error {
+		if topic != "scan.results" || key != scanID {
+			return errors.New("wrong result topic or key")
+		}
+		var result Result
+		if err := json.Unmarshal(value, &result); err != nil {
+			return err
+		}
+		published <- result
+		if result.Check == "dns_tls" {
+			select {
+			case <-ack:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	})
+	w := testWorker(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		close(headersStarted)
+		select {
+		case <-dnsStarted:
+			return nil, errors.New("headers fetch failed")
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	})}, pub)
+	w.dnsTLS = func(ctx context.Context, host string) ([]Finding, error) {
+		close(dnsStarted)
+		select {
+		case <-headersStarted:
+			return []Finding{{ID: "dns_tls.https", Severity: "pass", Title: "HTTPS is reachable"}}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	msg := taskMessage(t, "https://example.com/", time.Now().Add(2*time.Second))
+	handled := make(chan error, 1)
+	commits := make(chan struct{}, 1)
+	go func() {
+		err := w.Handle(ctx, msg)
+		// Kafka commits once when the handler successfully finishes this record.
+		if err == nil {
+			commits <- struct{}{}
+		}
+		handled <- err
+	}()
+	statuses := make(map[string]string)
+	for range 2 {
+		select {
+		case result := <-published:
+			statuses[result.Check] = result.Status
+		case <-ctx.Done():
+			t.Fatal("did not receive both results")
+		}
+	}
+	if statuses["headers"] != "failed" || statuses["dns_tls"] != "ok" {
+		t.Fatalf("unexpected check statuses: %v", statuses)
+	}
+	select {
+	case <-commits:
+		t.Fatal("task committed before the DNS/TLS publish was acknowledged")
+	default:
+	}
+	close(ack)
+	select {
+	case err := <-handled:
+		if err != nil || len(commits) != 1 {
+			t.Fatalf("handler error = %v, commits = %d; want one commit", err, len(commits))
+		}
+	case <-ctx.Done():
+		t.Fatal("handler did not finish after both acknowledgments")
+	}
+}
+
+type publishFunc func(context.Context, string, string, []byte) error
+
+func (f publishFunc) Publish(ctx context.Context, topic, key string, value []byte) error {
+	return f(ctx, topic, key, value)
 }
 
 func taskMessage(t *testing.T, url string, deadline time.Time) bus.Message {
@@ -190,25 +283,37 @@ func validateResult(t *testing.T, value []byte) {
 }
 
 type testPublisher struct {
-	calls      int
-	topic, key string
-	value      []byte
-	err        error
+	mu     sync.Mutex
+	calls  int
+	values map[string][]byte
+	err    error
 }
 
 func (p *testPublisher) Publish(_ context.Context, topic, key string, value []byte) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.calls++
-	p.topic, p.key, p.value = topic, key, value
+	if topic != "scan.results" || key != scanID {
+		return errors.New("wrong result topic or key")
+	}
+	var result Result
+	if err := json.Unmarshal(value, &result); err != nil {
+		return err
+	}
+	if p.values == nil {
+		p.values = make(map[string][]byte)
+	}
+	p.values[result.Check] = value
 	return p.err
 }
 
 func (p *testPublisher) result(t *testing.T) Result {
 	t.Helper()
-	if p.calls != 1 || p.topic != "scan.results" || p.key != scanID {
-		t.Fatalf("unexpected publish: %d times to %q with key %q", p.calls, p.topic, p.key)
+	if p.calls != 2 || len(p.values) != 2 {
+		t.Fatalf("unexpected publish: %d calls with %v", p.calls, p.values)
 	}
 	var result Result
-	if err := json.Unmarshal(p.value, &result); err != nil {
+	if err := json.Unmarshal(p.values["headers"], &result); err != nil {
 		t.Fatal(err)
 	}
 	if result.Version != 1 || result.ScanID != scanID || result.Check != "headers" {
@@ -218,7 +323,12 @@ func (p *testPublisher) result(t *testing.T) Result {
 }
 
 func testWorker(client *http.Client, pub bus.Publisher) *Worker {
-	return New(client, pub, slog.New(slog.DiscardHandler))
+	return &Worker{
+		client: client, publisher: pub, logger: slog.New(slog.DiscardHandler),
+		dnsTLS: func(context.Context, string) ([]Finding, error) {
+			return []Finding{}, nil
+		},
+	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

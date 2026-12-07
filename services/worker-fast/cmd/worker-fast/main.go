@@ -61,9 +61,10 @@ func run(ctx context.Context, logger *slog.Logger, brokers, blockedIPs string) e
 		return fmt.Errorf("configure result publisher: %w", err)
 	}
 	defer publisher.Close()
-	client := netguard.New(netguard.Config{Blocklist: blocklist}).NewHTTPClient()
+	guard := netguard.New(netguard.Config{Blocklist: blocklist})
+	client := guard.NewHTTPClient()
 	defer client.CloseIdleConnections()
-	w := worker.New(client, publisher, logger)
+	w := worker.New(guard, client, publisher, logger)
 	logger.Info("worker-fast consuming tasks")
 	return consumer.Consume(ctx, "scan.tasks.fast", "worker-fast", w.Handle)
 }

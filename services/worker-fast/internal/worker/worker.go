@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/tarunkauxhik/sitecard/internal/bus"
@@ -49,12 +50,14 @@ type Result struct {
 
 type Worker struct {
 	client    *http.Client
+	dnsTLS    func(context.Context, string) ([]Finding, error)
 	publisher bus.Publisher
 	logger    *slog.Logger
 }
 
-func New(client *http.Client, publisher bus.Publisher, logger *slog.Logger) *Worker {
-	return &Worker{client: client, publisher: publisher, logger: logger}
+func New(guard *netguard.Guard, client *http.Client, publisher bus.Publisher, logger *slog.Logger) *Worker {
+	check := dnsTLSCheck{dial: guard.DialContext, http: client.Transport, lookup: guard.LookupHost}
+	return &Worker{client: client, dnsTLS: check.run, publisher: publisher, logger: logger}
 }
 
 func (w *Worker) Handle(ctx context.Context, msg bus.Message) error {
@@ -69,37 +72,60 @@ func (w *Worker) Handle(ctx context.Context, msg bus.Message) error {
 		return fmt.Errorf("%w: invalid fast task", bus.ErrPoison)
 	}
 
+	var checks sync.WaitGroup
+	var headersErr, dnsErr error
+	checks.Go(func() {
+		headersErr = w.runCheck(ctx, scan, "headers", func(ctx context.Context, result *Result) {
+			findings, statusCode, err := w.fetch(ctx, scan.URL)
+			switch {
+			case err != nil:
+				result.Status, result.Error = fetchFailure(ctx, err)
+			case statusCode >= 500 && statusCode < 600:
+				result.Status, result.Findings = "failed", findings
+				result.Error = fmt.Sprintf("The website returned HTTP %d.", statusCode)
+			default:
+				result.Findings = findings
+			}
+		})
+	})
+	checks.Go(func() {
+		dnsErr = w.runCheck(ctx, scan, "dns_tls", func(ctx context.Context, result *Result) {
+			findings, err := w.dnsTLS(ctx, target.Hostname())
+			if findings != nil {
+				result.Findings = findings
+			}
+			if err != nil {
+				result.Status, result.Error = fetchFailure(ctx, err)
+			}
+		})
+	})
+	checks.Wait()
+	return errors.Join(headersErr, dnsErr)
+}
+
+func (w *Worker) runCheck(ctx context.Context, scan task, name string, check func(context.Context, *Result)) error {
 	started := time.Now()
-	result := Result{Version: 1, ScanID: scan.ScanID, Check: "headers", Findings: []Finding{}}
+	result := Result{Version: 1, ScanID: scan.ScanID, Check: name, Status: "ok", Findings: []Finding{}}
 	if !scan.Deadline.After(started) {
 		result.Status, result.Error = "timeout", "The scan deadline has passed."
 	} else {
 		deadline := started.Add(min(scan.Deadline.Sub(started), checkTimeout))
-		fetchCtx, cancel := context.WithDeadline(ctx, deadline)
-		findings, statusCode, err := w.fetch(fetchCtx, scan.URL)
-		switch {
-		case err != nil:
-			result.Status, result.Error = fetchFailure(fetchCtx, err)
-		case statusCode >= 500 && statusCode < 600:
-			result.Status, result.Findings = "failed", findings
-			result.Error = fmt.Sprintf("The website returned HTTP %d.", statusCode)
-		default:
-			result.Status, result.Findings = "ok", findings
-		}
+		checkCtx, cancel := context.WithDeadline(ctx, deadline)
+		check(checkCtx, &result)
 		cancel()
 	}
 	result.DurationMS = time.Since(started).Milliseconds()
 	payload, err := json.Marshal(result)
 	if err != nil {
-		return fmt.Errorf("encode headers result: %w", err)
+		return fmt.Errorf("encode %s result: %w", name, err)
 	}
 	// The check deadline limits the website request. A timeout result still needs time to publish.
 	publishCtx, cancel := context.WithTimeout(ctx, publishLimit)
 	defer cancel()
 	if err := w.publisher.Publish(publishCtx, resultsTopic, scan.ScanID, payload); err != nil {
-		return fmt.Errorf("publish headers result: %w", err)
+		return fmt.Errorf("publish %s result: %w", name, err)
 	}
-	w.logger.InfoContext(ctx, "published headers result", "scan_id", scan.ScanID, "status", result.Status, "duration_ms", result.DurationMS)
+	w.logger.InfoContext(ctx, "published check result", "scan_id", scan.ScanID, "check", name, "status", result.Status, "duration_ms", result.DurationMS)
 	return nil
 }
 

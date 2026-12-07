@@ -221,11 +221,12 @@ func CheckHost(ctx context.Context, host string) error { return defaultGuard.Che
 
 // CheckHost checks all addresses returned by the configured resolver.
 func (g *Guard) CheckHost(ctx context.Context, host string) error {
-	_, err := g.lookupHost(ctx, host)
+	_, err := g.LookupHost(ctx, host)
 	return err
 }
 
-func (g *Guard) lookupHost(ctx context.Context, host string) ([]netip.Addr, error) {
+// LookupHost resolves a hostname and returns its IP addresses if all are allowed.
+func (g *Guard) LookupHost(ctx context.Context, host string) ([]netip.Addr, error) {
 	host, err := normalizeHost(host)
 	if err != nil {
 		return nil, err
