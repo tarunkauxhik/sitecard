@@ -48,6 +48,14 @@ type Result struct {
 	Findings   []Finding `json:"findings"`
 }
 
+type fetchedResponse struct {
+	headers     map[string][]string
+	cookieNames []string
+	body        []byte
+	scheme      string
+	statusCode  int
+}
+
 type Worker struct {
 	client    *http.Client
 	dnsTLS    func(context.Context, string) ([]Finding, error)
@@ -73,23 +81,15 @@ func (w *Worker) Handle(ctx context.Context, msg bus.Message) error {
 	}
 
 	var checks sync.WaitGroup
-	var headersErr, dnsErr error
+	var responseErr, dnsErr error
 	checks.Go(func() {
-		headersErr = w.runCheck(ctx, scan, "headers", func(ctx context.Context, result *Result) {
-			findings, statusCode, err := w.fetch(ctx, scan.URL)
-			switch {
-			case err != nil:
-				result.Status, result.Error = fetchFailure(ctx, err)
-			case statusCode >= 500 && statusCode < 600:
-				result.Status, result.Findings = "failed", findings
-				result.Error = fmt.Sprintf("The website returned HTTP %d.", statusCode)
-			default:
-				result.Findings = findings
-			}
-		})
+		responseErr = w.runChecks(ctx, scan, func(ctx context.Context, results []Result) {
+			w.checkResponse(ctx, scan.URL, &results[0], &results[1])
+		}, "headers", "tech")
 	})
 	checks.Go(func() {
-		dnsErr = w.runCheck(ctx, scan, "dns_tls", func(ctx context.Context, result *Result) {
+		dnsErr = w.runChecks(ctx, scan, func(ctx context.Context, results []Result) {
+			result := &results[0]
 			findings, err := w.dnsTLS(ctx, target.Hostname())
 			if findings != nil {
 				result.Findings = findings
@@ -97,57 +97,91 @@ func (w *Worker) Handle(ctx context.Context, msg bus.Message) error {
 			if err != nil {
 				result.Status, result.Error = fetchFailure(ctx, err)
 			}
-		})
+		}, "dns_tls")
 	})
 	checks.Wait()
-	return errors.Join(headersErr, dnsErr)
+	return errors.Join(responseErr, dnsErr)
 }
 
-func (w *Worker) runCheck(ctx context.Context, scan task, name string, check func(context.Context, *Result)) error {
+func (w *Worker) checkResponse(ctx context.Context, target string, headers, tech *Result) {
+	response, err := w.fetch(ctx, target)
+	if err != nil {
+		headers.Status, headers.Error = fetchFailure(ctx, err)
+	} else {
+		headers.Findings = evaluate(response.headers, response.scheme)
+		tech.Findings = evaluateTech(response.headers, response.cookieNames, response.body)
+		if response.statusCode >= 500 && response.statusCode < 600 {
+			headers.Status = "failed"
+			headers.Error = fmt.Sprintf("The website returned HTTP %d.", response.statusCode)
+		}
+	}
+	tech.Status, tech.Error = headers.Status, headers.Error
+}
+
+func (w *Worker) runChecks(ctx context.Context, scan task, check func(context.Context, []Result), names ...string) error {
 	started := time.Now()
-	result := Result{Version: 1, ScanID: scan.ScanID, Check: name, Status: "ok", Findings: []Finding{}}
+	results := make([]Result, len(names))
+	for i, name := range names {
+		results[i] = Result{Version: 1, ScanID: scan.ScanID, Check: name, Status: "ok", Findings: []Finding{}}
+	}
 	if !scan.Deadline.After(started) {
-		result.Status, result.Error = "timeout", "The scan deadline has passed."
+		for i := range results {
+			results[i].Status, results[i].Error = "timeout", "The scan deadline has passed."
+		}
 	} else {
 		deadline := started.Add(min(scan.Deadline.Sub(started), checkTimeout))
 		checkCtx, cancel := context.WithDeadline(ctx, deadline)
-		check(checkCtx, &result)
+		check(checkCtx, results)
 		cancel()
 	}
-	result.DurationMS = time.Since(started).Milliseconds()
+	duration := time.Since(started).Milliseconds()
+	var publishErr error
+	for _, result := range results {
+		result.DurationMS = duration
+		publishErr = errors.Join(publishErr, w.publishResult(ctx, result))
+	}
+	return publishErr
+}
+
+func (w *Worker) publishResult(ctx context.Context, result Result) error {
 	payload, err := json.Marshal(result)
 	if err != nil {
-		return fmt.Errorf("encode %s result: %w", name, err)
+		return fmt.Errorf("encode %s result: %w", result.Check, err)
 	}
 	// The check deadline limits the website request. A timeout result still needs time to publish.
 	publishCtx, cancel := context.WithTimeout(ctx, publishLimit)
 	defer cancel()
-	if err := w.publisher.Publish(publishCtx, resultsTopic, scan.ScanID, payload); err != nil {
-		return fmt.Errorf("publish %s result: %w", name, err)
+	if err := w.publisher.Publish(publishCtx, resultsTopic, result.ScanID, payload); err != nil {
+		return fmt.Errorf("publish %s result: %w", result.Check, err)
 	}
-	w.logger.InfoContext(ctx, "published check result", "scan_id", scan.ScanID, "check", name, "status", result.Status, "duration_ms", result.DurationMS)
+	w.logger.InfoContext(ctx, "published check result", "scan_id", result.ScanID, "check", result.Check, "status", result.Status, "duration_ms", result.DurationMS)
 	return nil
 }
 
-func (w *Worker) fetch(ctx context.Context, target string) ([]Finding, int, error) {
+func (w *Worker) fetch(ctx context.Context, target string) (fetchedResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return nil, 0, fmt.Errorf("prepare headers request: %w", err)
+		return fetchedResponse{}, fmt.Errorf("prepare response request: %w", err)
 	}
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := w.client.Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("fetch headers: %w", err)
+		return fetchedResponse{}, fmt.Errorf("fetch response: %w", err)
 	}
 	defer resp.Body.Close()
-	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, maxBodyBytes)); err != nil {
-		return nil, 0, fmt.Errorf("read response body: %w", err)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	if err != nil {
+		return fetchedResponse{}, fmt.Errorf("read response body: %w", err)
 	}
 	scheme := req.URL.Scheme
 	if resp.Request != nil {
 		scheme = resp.Request.URL.Scheme
 	}
-	return evaluate(resp.Header, scheme), resp.StatusCode, nil
+	response := fetchedResponse{headers: resp.Header, body: body, scheme: scheme, statusCode: resp.StatusCode}
+	for _, cookie := range resp.Cookies() {
+		response.cookieNames = append(response.cookieNames, cookie.Name)
+	}
+	return response, nil
 }
 
 func fetchFailure(ctx context.Context, err error) (status, message string) {

@@ -68,12 +68,17 @@ Done:
   and `dns_tls` results. The aggregator waits for both, and the report labels them Security headers
   and SSL & DNS. DNS/TLS probes use netguard for hostname lookup, HTTP, and raw TLS connections.
 
+- Step 2 task 3 is implemented and verified on `feat/tech-check`. Headers and tech share one GET
+  and report the same status and message when it fails. The worker publishes three results before
+  committing the task offset. The aggregator waits for all three, and the report groups Tech stack
+  findings by category.
+
 Next:
 
 1. Before merging `feat/rate-limit`, verify the nginx Cloudflare-only path, install the updated
    `deploy.sh`, create `redis.env`, and add `REDIS_URL` and `TRUST_CF_CONNECTING_IP=true` to `api.env`.
    Follow `PLAYBOOK.md` section 6, VM setup step 8.
-2. Continue Step 2 with tech checks per `PLAN.md` section 11.
+2. Continue Step 2 with scoring v1 per `PLAN.md` section 11.
 
 Open problems:
 
@@ -88,3 +93,10 @@ Verification (2026-12-07), `feat/tls-check`. `task test` with local Postgres, Ka
 `task lint`, and the web production build passed. A local scan of `github.com` reached `done`
 with both checks and one fast-task offset advance. The local report route responded and the built
 report bundle contained both labels. Browser access was unavailable.
+
+Verification (2026-12-08), `feat/tech-check`. `task test` with local Postgres, Kafka, and Redis,
+`task lint`, and the web production build passed. Local scans of `vercel.com` and `wordpress.org`
+each reached `done` with three checks and one fast-task offset advance. Vercel showed Vercel and
+Next.js. WordPress.org showed WordPress with a generator version, nginx, and Google Tag Manager.
+The default local connections timed out. The successful smoke run preferred IPv4 in a temporary
+worker build with netguard validation enabled.

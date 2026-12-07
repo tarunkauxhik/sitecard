@@ -106,13 +106,16 @@ func checked(id, passTitle, missingTitle, severity, value string, ok bool) Findi
 }
 
 func finding(id, severity, title, evidence string) Finding {
+	return Finding{ID: "headers." + id, Severity: severity, Title: title, Evidence: limitEvidence(evidence)}
+}
+
+func limitEvidence(evidence string) string {
 	count := 0
 	for i := range evidence {
 		if count == 200 {
-			evidence = evidence[:i]
-			break
+			return evidence[:i]
 		}
 		count++
 	}
-	return Finding{ID: "headers." + id, Severity: severity, Title: title, Evidence: evidence}
+	return evidence
 }

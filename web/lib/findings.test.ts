@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Finding } from "./api";
-import { evidenceText, groupFindings } from "./findings";
+import { evidenceText, groupFindings, groupTechFindings } from "./findings";
 
 const f = (id: string, severity: string): Finding => ({ id, severity, title: id }) as Finding;
 
@@ -22,6 +22,24 @@ describe("groupFindings", () => {
 
   it("drops unknown severities", () => {
     expect(groupFindings([f("x", "fatal"), f("c1", "critical")]).flatMap((g) => g.findings.map((x) => x.id))).toEqual(["c1"]);
+  });
+});
+
+describe("groupTechFindings", () => {
+  it("groups tech by category, preserving titles and order within each category", () => {
+    const next = { ...f("tech.nextjs", "info"), title: "Framework: Next.js" };
+    const wp = { ...f("tech.wordpress", "info"), title: "CMS: WordPress (version shown)" };
+    const express = { ...f("tech.express", "info"), title: "Framework: Express" };
+    expect(groupTechFindings([next, wp, express])).toEqual([
+      { category: "Framework", findings: [next, express] },
+      { category: "CMS", findings: [wp] },
+    ]);
+  });
+
+  it("keeps uncategorized findings visible and hides empty groups", () => {
+    const none = { ...f("tech.none", "info"), title: "No technologies detected" };
+    expect(groupTechFindings([none])).toEqual([{ category: "", findings: [none] }]);
+    expect(groupTechFindings(null)).toEqual([]);
   });
 });
 

@@ -64,7 +64,7 @@ func TestHandleResult(t *testing.T) {
 			calls := 0
 			handle, err := newResultHandler(func(_ context.Context, scanID string, result db.CheckResult, expected []string) error {
 				calls++
-				if scanID != id || !slices.Equal(expected, []string{"headers", "dns_tls"}) ||
+				if scanID != id || !slices.Equal(expected, []string{"headers", "dns_tls", "tech"}) ||
 					result.Check != "headers" || result.Status != "timeout" || result.DurationMS != 10 ||
 					result.Error != "deadline exceeded" || string(result.Findings) != "[]" {
 					t.Fatalf("unexpected result for %s: %+v; expected checks: %v", scanID, result, expected)
@@ -82,7 +82,7 @@ func TestHandleResult(t *testing.T) {
 	}
 }
 
-func TestFastScanWaitsForBothChecks(t *testing.T) {
+func TestFastScanWaitsForAllThreeChecks(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL is unset")
@@ -138,7 +138,8 @@ func TestFastScanWaitsForBothChecks(t *testing.T) {
 	}{
 		{"headers", "running", 1},
 		{"headers", "running", 1},
-		{"dns_tls", "done", 2},
+		{"dns_tls", "running", 2},
+		{"tech", "done", 3},
 	} {
 		payload := []byte(`{"version":1,"scan_id":"` + scan.ID + `","check":"` + step.check +
 			`","status":"ok","duration_ms":10,"findings":[]}`)

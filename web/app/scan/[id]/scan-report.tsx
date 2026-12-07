@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ApiError, type CheckResult, FINAL_STATUSES, NETWORK_MESSAGE, type Scan, type ScanStatus, getScan } from "@/lib/api";
-import { evidenceText, groupFindings } from "@/lib/findings";
+import { evidenceText, groupFindings, groupTechFindings } from "@/lib/findings";
 
 const POLL_MS = 1000;
 const MAX_POLL_MS = 60_000;
@@ -19,7 +19,7 @@ const STATUS_TEXT: Record<ScanStatus, string> = {
 const CHECK_NAMES: Record<string, string> = {
   headers: "Security headers",
   dns_tls: "SSL & DNS",
-  tech: "Technology",
+  tech: "Tech stack",
   perf: "Performance",
   screenshot: "Screenshot",
 };
@@ -123,7 +123,9 @@ export function ScanReport({ id }: { id: string }) {
 
 function CheckSection({ check }: { check: CheckResult }) {
   const headingId = `check-${check.check}`;
-  const groups = groupFindings(check.findings);
+  const groups = check.check === "tech"
+    ? groupTechFindings(check.findings).map(({ category, findings }) => ({ label: category, className: "text-muted", findings }))
+    : groupFindings(check.findings).map(({ severity, findings }) => ({ ...SEVERITY_STYLE[severity], findings }));
   return (
     <section aria-labelledby={headingId} className="mt-8 border-t border-ink pt-4">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4">
@@ -136,29 +138,28 @@ function CheckSection({ check }: { check: CheckResult }) {
       </div>
       {check.error && <p className="mt-2 text-critical">{check.error}</p>}
       {groups.length === 0 && !check.error && <p className="mt-2 text-muted">No findings.</p>}
-      {groups.map(({ severity, findings }) => {
-        const style = SEVERITY_STYLE[severity];
-        return (
-          <div key={severity} className="mt-4">
-            <h3 className={`font-mono text-sm font-semibold uppercase tracking-wide ${style.className}`}>
-              {style.label} ({findings.length})
+      {groups.map(({ label, className, findings }) => (
+        <div key={label} className="mt-4">
+          {label && (
+            <h3 className={`font-mono text-sm font-semibold uppercase tracking-wide ${className}`}>
+              {label} ({findings.length})
             </h3>
-            <ul className="mt-2 divide-y divide-rule border-y border-rule">
-              {findings.map((finding) => {
-                const evidence = evidenceText(finding.evidence);
-                return (
-                  <li key={finding.id} className="py-3">
-                    <p className="font-medium">{finding.title}</p>
-                    {evidence && (
-                      <pre className="mt-1 font-mono text-sm whitespace-pre-wrap break-words text-muted">{evidence}</pre>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        );
-      })}
+          )}
+          <ul className="mt-2 divide-y divide-rule border-y border-rule">
+            {findings.map((finding) => {
+              const evidence = evidenceText(finding.evidence);
+              return (
+                <li key={finding.id} className="py-3">
+                  <p className="font-medium">{finding.title}</p>
+                  {evidence && (
+                    <pre className="mt-1 font-mono text-sm whitespace-pre-wrap break-words text-muted">{evidence}</pre>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
     </section>
   );
 }
