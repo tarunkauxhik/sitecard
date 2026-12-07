@@ -142,6 +142,7 @@ Smokescreen egress proxy; Grafana Cloud (OpenTelemetry). Services talk to a smal
 sequenceDiagram
   participant B as Browser
   participant A as api
+  participant O as outbox relay
   participant R as Redis
   participant K as Kafka
   participant W as workers
@@ -151,8 +152,8 @@ sequenceDiagram
   A->>A: normalise, SSRF check, rate limit
   A->>R: cached? running? (coalescing)
   A->>A: scan + outbox row in one DB transaction
-  A->>K: outbox relay → scan.tasks.fast, scan.tasks.browser
   A-->>B: 202 {scan_id}; browser opens SSE
+  O->>K: publish pending tasks → scan.tasks.fast, scan.tasks.browser
   K->>W: consume task, run checks
   W->>K: produce scan.results, then commit offset
   K->>G: consume results, upsert, commit offset
@@ -165,6 +166,9 @@ sequenceDiagram
 
 Key rules:
 - **Outbox pattern:** the scan row and its tasks are never saved separately.
+- **Outbox delivery:** the relay marks a batch published after Kafka acknowledges every row. A crash
+  after an acknowledgment and before the Postgres commit leaves the row pending. The relay can
+  publish it again, so consumers must be idempotent even with Kafka producer idempotence enabled.
 - **At-least-once + idempotency:** results are upserted on `(scan_id, check)`, so redelivery is harmless.
 - **Coalescing:** `SET inflight:{domain} {scan_id} NX EX 60`; a second caller joins the running scan.
 - **Deadline:** 30 s per scan; missing checks become "not available", never a blank page.
@@ -235,7 +239,7 @@ and fragment during URL normalization.
 | `scans` | id, site_id, status, trigger (user/api/bulk), requested_at, completed_at, deadline_at |
 | `findings` | scan_id + check (unique), status, payload JSONB, duration_ms |
 | `reports` | scan_id, scores JSONB, ai_report JSONB, model, prompt_version, findings_hash, score_version |
-| `outbox` | id, topic, key, payload, published_at |
+| `outbox` | id, topic, key, payload, created_at, published_at |
 | `api_keys` | id, user_id, hashed_key, created_at, revoked_at |
 
 ### Caching
@@ -251,10 +255,15 @@ and fragment during URL normalization.
 
 ### Failure handling
 - Timeouts: 10 s per fast check, 25 s Lighthouse, 30 s per scan → partial report.
-- Retries: backoff + jitter, max 3, then `<topic>.dlq`.
+- Consumer retries use backoff and jitter, with at most 3 attempts before sending to `<topic>.dlq`.
+- The outbox relay retries failed batches with exponential backoff up to 30 s and keeps the rows
+  pending. It polls every 500 ms when healthy, with a 15 s deadline per transaction, and deletes
+  published rows older than 24 h once an hour.
 - Backpressure: worker-browser fetches a task only when its browser is free; consumer lag → "position in line".
 - Circuit breaker on LLM: rule-based fixes for 5 min after repeated failures.
 - Graceful shutdown: finish task, ack, exit.
+- The API stops the relay from starting new batches at shutdown and gives the active batch up to
+  10 s to finish. If the process exits before the batch commits, its rows remain pending.
 - Every container has CPU/memory limits (the VM is shared).
 
 ---
