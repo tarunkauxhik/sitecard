@@ -20,14 +20,22 @@ Done:
   for the VM setup, manual script updates, and rollback.
 - Step 1a: `internal/netguard` normalizes URLs and applies the SSRF policy to DNS answers,
   socket destinations, and HTTP redirects. Redirects strip credential headers across origins.
+- Step 1b is implemented locally. `POST /v1/scans` checks the hostname with `internal/netguard`
+  and saves the queued scan and fast-task outbox row in one transaction. `GET /v1/scans/{id}`
+  reads the scan. `task migrate` applies the embedded SQL. Scan routes return `503 not_configured`
+  when the API starts without `DATABASE_URL`.
+- Step 1b uses pgx/v5 for the connection pool and parameterized queries, Goose v3 for embedded
+  migrations, and jsonschema/v6 to check the Go outbox payload against the shared task contract.
 
 Next:
 
-1. Wire `internal/netguard` into `POST /v1/scans` and add a Postgres outbox that publishes to
-   `scan.tasks.fast`.
+1. Verify Step 1b in GitHub CI with the new Postgres 16 service, then implement the task 2 relay
+   that publishes pending outbox rows to `scan.tasks.fast`.
 2. Implement the `worker-fast` headers check and have the aggregator complete the scan.
 3. Build a plain report page and ship the end-to-end scan flow to production.
 
-Open problems: none
+Open problems: GitHub CI for Step 1b is pending a push by the repo owner.
 
-Last session (2026-12-07) completed the shared SSRF guard. `task test` and `task lint` passed.
+Last session (2026-12-07): `task test` passed with the separate `sitecard_test` database, and
+`task lint` passed. A local POST returned 202 and added one scan and one unpublished outbox row.
+GET returned 200 for that scan. The API also passed the no-database and five-second timeout checks.

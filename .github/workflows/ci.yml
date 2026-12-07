@@ -11,6 +11,22 @@ permissions:
 jobs:
   go:
     runs-on: ubuntu-24.04-arm
+    env:
+      TEST_DATABASE_URL: postgres://sitecard:sitecard_test@localhost:5432/sitecard_test?sslmode=disable
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: sitecard
+          POSTGRES_PASSWORD: sitecard_test
+          POSTGRES_DB: sitecard_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sitecard -d sitecard_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v5
@@ -18,6 +34,10 @@ jobs:
           go-version-file: go.mod
       - name: Lint
         run: go vet ./...
+      - name: Migrate test database
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+        run: go run ./cmd/migrate
       - name: Test
         run: go test ./...
 

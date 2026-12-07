@@ -102,6 +102,7 @@ Everything runs natively on Windows. Docker only runs Kafka, Postgres and Redis 
 | `task ps` | show containers |
 | `task down` | stop containers (data kept) |
 | `task api` | run the api with live reload (air) on http://127.0.0.1:8090 |
+| `task migrate` | apply the embedded Postgres migrations using `DATABASE_URL` |
 | `task test` | run Go tests, install the locked contract dependencies, then run the contract tests |
 | `task lint` | static checks (same as CI) |
 
@@ -109,6 +110,22 @@ Everything runs natively on Windows. Docker only runs Kafka, Postgres and Redis 
 - npm workspaces for TypeScript packages. Never `npm -g`, never global installs from AI tools.
 - Laptop is x86_64, VM is arm64: production images are built only by CI.
 - Repo lives in `C:\Users\tarun\projects\siteCard` (outside OneDrive).
+
+Set `DATABASE_URL` in PowerShell using the value in `.env.example`. Run `task migrate` before
+`task api`. Set `BLOCKED_IPS` to a comma-separated list of IP addresses to block in addition to
+the built-in policy.
+
+To run the Postgres store tests, create the separate database once with
+`docker compose exec -T postgres createdb -U sitecard sitecard_test`. Then, in PowerShell:
+
+```powershell
+$env:TEST_DATABASE_URL = 'postgres://sitecard:sitecard_dev@127.0.0.1:5432/sitecard_test?sslmode=disable'
+$sitecardDevURL = $env:DATABASE_URL
+$env:DATABASE_URL = $env:TEST_DATABASE_URL
+task migrate
+$env:DATABASE_URL = $sitecardDevURL
+task test
+```
 
 ---
 

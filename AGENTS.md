@@ -27,6 +27,7 @@ Only the bus adapter imports the Kafka client; services use the bus interface.
 - Plan first: list your steps (max 6 bullets) and wait for OK before editing.
 - Small changes: one task, one branch. Do not touch unrelated files.
 - Every outbound call has a timeout (context). Every consumer is idempotent.
+- Every outbound HTTP request or DNS lookup to a user-supplied host must go through internal/netguard.
 - Business logic in internal/<domain>: no HTTP, Redis or SQL types there. Adapters at the edges.
 - Structured JSON logs (slog) with scan_id. Never log secrets, tokens or env values.
 - Errors wrap context: fmt.Errorf("fetch headers: %w", err).
@@ -42,4 +43,4 @@ Local commands live in Taskfile.yml, not bash scripts.
 Locally only Kafka, Postgres and Redis run in Docker; Go services run with air.
 
 ## Commands
-task up | task down | task ps | task api | task test | task lint
+task up | task down | task ps | task api | task migrate | task test | task lint

@@ -1,4 +1,4 @@
-// Command api is Sitecard's public HTTP API. For now it only serves /healthz.
+// Command api is Sitecard's public HTTP API.
 package main
 
 import (
@@ -6,11 +6,15 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/tarunkauxhik/sitecard/internal/db"
+	"github.com/tarunkauxhik/sitecard/internal/netguard"
 	"github.com/tarunkauxhik/sitecard/services/api/internal/httpapi"
 )
 
@@ -22,18 +26,35 @@ func main() {
 		addr = "127.0.0.1:8090"
 	}
 
+	blockedIPs, err := parseBlockedIPs(os.Getenv("BLOCKED_IPS"))
+	if err != nil {
+		logger.Error("invalid BLOCKED_IPS configuration", "err", err)
+		os.Exit(1)
+	}
+	guard := netguard.New(netguard.Config{Blocklist: blockedIPs})
+
+	// Stop cleanly on Ctrl+C or SIGTERM (docker stop), finishing in-flight requests.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var scanStore httpapi.ScanStore
+	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
+		store, err := db.Open(ctx, dsn)
+		if err != nil {
+			logger.Error("configure API", "err", err)
+			os.Exit(1)
+		}
+		defer store.Close()
+		scanStore = store
+	}
+
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           httpapi.NewRouter(),
+		Handler:           httpapi.NewRouter(scanStore, guard, logger),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second, // revisit when SSE progress is added
 		IdleTimeout:       60 * time.Second,
 	}
-
-	// Stop cleanly on Ctrl+C or SIGTERM (docker stop), finishing in-flight requests.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	go func() {
 		logger.Info("api listening", "addr", addr)
@@ -50,4 +71,20 @@ func main() {
 		logger.Error("shutdown failed", "err", err)
 	}
 	logger.Info("api stopped")
+}
+
+func parseBlockedIPs(value string) ([]netip.Addr, error) {
+	var addrs []netip.Addr
+	for entry := range strings.SplitSeq(value, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		addr, err := netip.ParseAddr(entry)
+		if err != nil {
+			return nil, errors.New("expected a comma-separated list of IP addresses")
+		}
+		addrs = append(addrs, addr)
+	}
+	return addrs, nil
 }

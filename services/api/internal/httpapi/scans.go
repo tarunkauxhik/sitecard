@@ -1,0 +1,199 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"time"
+
+	"github.com/tarunkauxhik/sitecard/internal/db"
+	"github.com/tarunkauxhik/sitecard/internal/netguard"
+)
+
+const (
+	maxScanBody = 4 * 1024
+	postTimeout = 5 * time.Second
+)
+
+var scanIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+type ScanStore interface {
+	CreateScan(context.Context, string, db.Scan) error
+	GetScan(context.Context, string) (db.Scan, error)
+}
+
+type scanHandler struct {
+	store  ScanStore
+	guard  *netguard.Guard
+	logger *slog.Logger
+}
+
+func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
+	if h.store == nil {
+		writeScanError(w, http.StatusServiceUnavailable, "not_configured", "Scan storage is not configured.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), postTimeout)
+	defer cancel()
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeScanError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Send an application/json request.")
+		return
+	}
+	if r.ContentLength > maxScanBody {
+		writeScanError(w, http.StatusRequestEntityTooLarge, "body_too_large", "The request body must be at most 4 KB.")
+		return
+	}
+	deadline, _ := ctx.Deadline()
+	// The request context alone cannot interrupt a read from the client socket.
+	_ = http.NewResponseController(w).SetReadDeadline(deadline)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxScanBody))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		switch {
+		case errors.As(err, &tooLarge):
+			writeScanError(w, http.StatusRequestEntityTooLarge, "body_too_large", "The request body must be at most 4 KB.")
+		case errors.Is(err, os.ErrDeadlineExceeded) || ctx.Err() != nil:
+			h.unavailable(w, "read scan request", "", err)
+		default:
+			writeScanError(w, http.StatusBadRequest, "invalid_json", "Send a JSON object with a url field.")
+		}
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
+		writeScanError(w, http.StatusBadRequest, "invalid_json", "Send a JSON object with a url field.")
+		return
+	}
+	var rawURL string
+	if value, found := fields["url"]; len(fields) > 0 && (len(fields) != 1 || !found || json.Unmarshal(value, &rawURL) != nil) {
+		writeScanError(w, http.StatusBadRequest, "invalid_json", "Send a JSON object with a url field.")
+		return
+	}
+	canonical, err := netguard.NormalizeURL(rawURL)
+	if err != nil {
+		h.guardError(w, err)
+		return
+	}
+	parsed, err := url.Parse(canonical)
+	if err != nil {
+		h.unavailable(w, "parse normalized scan URL", "", errors.New("invalid normalized URL"))
+		return
+	}
+	host := parsed.Hostname()
+	if err := h.guard.CheckHost(ctx, host); err != nil {
+		h.guardError(w, err)
+		return
+	}
+
+	requested := time.Now().UTC().Truncate(time.Microsecond)
+	scan := db.Scan{
+		ID:          newScanID(),
+		URL:         canonical,
+		Status:      "queued",
+		RequestedAt: requested,
+		DeadlineAt:  requested.Add(30 * time.Second),
+	}
+	if err := h.store.CreateScan(ctx, host, scan); err != nil {
+		h.unavailable(w, "create scan", scan.ID, err)
+		return
+	}
+	w.Header().Set("Location", "/v1/scans/"+scan.ID)
+	writeJSON(w, http.StatusAccepted, struct {
+		ID     string `json:"scan_id"`
+		Status string `json:"status"`
+	}{scan.ID, scan.Status})
+}
+
+func (h scanHandler) get(w http.ResponseWriter, r *http.Request) {
+	if h.store == nil {
+		writeScanError(w, http.StatusServiceUnavailable, "not_configured", "Scan storage is not configured.")
+		return
+	}
+	id := r.PathValue("id")
+	if !scanIDPattern.MatchString(id) {
+		writeScanError(w, http.StatusBadRequest, "invalid_scan_id", "The scan ID must be a UUID.")
+		return
+	}
+	scan, err := h.store.GetScan(r.Context(), id)
+	if errors.Is(err, db.ErrScanNotFound) {
+		writeScanError(w, http.StatusNotFound, "not_found", "The scan was not found.")
+		return
+	}
+	if err != nil {
+		h.unavailable(w, "get scan", id, err)
+		return
+	}
+	if scan.CompletedAt != nil {
+		completed := scan.CompletedAt.UTC()
+		scan.CompletedAt = &completed
+	}
+	writeJSON(w, http.StatusOK, struct {
+		ID          string     `json:"scan_id"`
+		URL         string     `json:"url"`
+		Status      string     `json:"status"`
+		RequestedAt time.Time  `json:"requested_at"`
+		CompletedAt *time.Time `json:"completed_at"`
+	}{scan.ID, scan.URL, scan.Status, scan.RequestedAt.UTC(), scan.CompletedAt})
+}
+
+func newScanID() string {
+	var id [16]byte
+	rand.Read(id[:])
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
+}
+
+func (h scanHandler) guardError(w http.ResponseWriter, err error) {
+	var guardErr *netguard.Error
+	if errors.As(err, &guardErr) {
+		switch guardErr.Code {
+		case netguard.InvalidURL:
+			writeScanError(w, http.StatusBadRequest, string(guardErr.Code), guardErr.Error())
+			return
+		case netguard.BlockedHost, netguard.DNSFailed:
+			writeScanError(w, http.StatusUnprocessableEntity, string(guardErr.Code), guardErr.Error())
+			return
+		}
+	}
+	h.unavailable(w, "validate scan URL", "", err)
+}
+
+func (h scanHandler) unavailable(w http.ResponseWriter, operation, scanID string, err error) {
+	h.logger.Error("scan request failed", "operation", operation, "scan_id", scanID, "err", err)
+	writeScanError(w, http.StatusServiceUnavailable, "unavailable", "Scans are temporarily unavailable.")
+}
+
+func scanMethodNotAllowed(allow string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Allow", allow)
+		writeScanError(w, http.StatusMethodNotAllowed, "method_not_allowed", "This method is not allowed.")
+	}
+}
+
+type scanError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func writeScanError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, struct {
+		Error scanError `json:"error"`
+	}{scanError{Code: code, Message: message}})
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
