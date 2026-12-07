@@ -1,0 +1,194 @@
+package db
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+func TestCompletedSchema(t *testing.T) {
+	compiler := jsonschema.NewCompiler()
+	compiler.AssertFormat()
+	schema, err := compiler.Compile("../../contracts/completed.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "0542dee4-6893-46e3-858f-ce12a8375d66"
+	at := time.Date(2026, 12, 7, 10, 0, 30, 125000000, time.FixedZone("IST", 5*3600+30*60))
+	for _, status := range []string{"done", "partial", "failed"} {
+		payload, err := marshalCompleted(id, status, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var value map[string]any
+		if err := json.Unmarshal(payload, &value); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(value); err != nil {
+			t.Fatal(err)
+		}
+		if value["scan_id"] != id || value["status"] != status || value["completed_at"] != "2026-12-07T04:30:30.125Z" {
+			t.Fatalf("unexpected payload: %s", payload)
+		}
+	}
+}
+
+func TestRecordResultPostgres(t *testing.T) {
+	store, ctx := openTestStore(t)
+	headers := CheckResult{Check: "headers", Status: "ok", DurationMS: 37, Findings: json.RawMessage(`[{"id":"headers.hsts_missing","severity":"warning","title":"HSTS is missing"}]`)}
+	timeout := CheckResult{Check: "headers", Status: "timeout", DurationMS: 10000, Error: "deadline exceeded", Findings: json.RawMessage("[]")}
+	dnsTimeout := timeout
+	dnsTimeout.Check = "dns_tls"
+
+	for _, tt := range []struct {
+		name     string
+		expected []string
+		results  []CheckResult
+	}{
+		{"done", []string{"headers"}, []CheckResult{headers}},
+		{"partial", []string{"headers", "dns_tls"}, []CheckResult{headers, dnsTimeout}},
+		{"failed", []string{"headers"}, []CheckResult{timeout}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			scan := createResultTestScan(t, ctx, store, time.Minute)
+			for i, result := range tt.results {
+				if err := store.RecordResult(ctx, scan.ID, result, tt.expected); err != nil {
+					t.Fatal(err)
+				}
+				if i+1 < len(tt.results) {
+					assertScanOutcome(t, ctx, store, scan.ID, "running", 1)
+					var received time.Time
+					if err := store.pool.QueryRow(ctx, `SELECT received_at FROM findings WHERE scan_id = $1::text::uuid AND "check" = 'headers'`, scan.ID).Scan(&received); err != nil {
+						t.Fatal(err)
+					}
+					if err := store.RecordResult(ctx, scan.ID, timeout, tt.expected); err != nil {
+						t.Fatal(err)
+					}
+					var unchanged bool
+					if err := store.pool.QueryRow(ctx, `SELECT status = 'ok' AND duration_ms = 37 AND received_at = $2
+						FROM findings WHERE scan_id = $1::text::uuid AND "check" = 'headers'`, scan.ID, received).Scan(&unchanged); err != nil || !unchanged {
+						t.Fatalf("duplicate changed the first result: unchanged=%v, err=%v", unchanged, err)
+					}
+				}
+			}
+			before := assertScanOutcome(t, ctx, store, scan.ID, tt.name, len(tt.results))
+			for _, late := range []CheckResult{tt.results[0], {Check: "tech", Status: "ok", Findings: json.RawMessage("[]")}} {
+				if err := store.RecordResult(ctx, scan.ID, late, tt.expected); err != nil {
+					t.Fatal(err)
+				}
+			}
+			after := assertScanOutcome(t, ctx, store, scan.ID, tt.name, len(tt.results))
+			if !after.CompletedAt.Equal(*before.CompletedAt) {
+				t.Fatalf("late result changed completion time from %v to %v", before.CompletedAt, after.CompletedAt)
+			}
+			for _, result := range tt.results {
+				for _, check := range after.Checks {
+					if check.Check == result.Check && (check.Status != result.Status || check.DurationMS != result.DurationMS ||
+						check.Error != result.Error || len(check.Findings) == 0) {
+						t.Fatalf("check = %+v, want %+v", check, result)
+					}
+				}
+			}
+		})
+	}
+	if err := store.RecordResult(ctx, "00000000-0000-0000-0000-000000000000", headers, []string{"headers"}); !errors.Is(err, ErrScanNotFound) {
+		t.Fatalf("record result for absent scan: %v", err)
+	}
+}
+
+func TestSweepExpiredPostgres(t *testing.T) {
+	store, ctx := openTestStore(t)
+	queued := createResultTestScan(t, ctx, store, -time.Minute)
+	running := createResultTestScan(t, ctx, store, -time.Minute)
+	locked := createResultTestScan(t, ctx, store, -time.Minute)
+	inGrace := createResultTestScan(t, ctx, store, time.Minute)
+	if err := store.RecordResult(ctx, running.ID, CheckResult{Check: "headers", Status: "ok", Findings: json.RawMessage("[]")}, []string{"headers", "dns_tls"}); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := store.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(ctx)
+	if _, err := lock.Exec(ctx, `SELECT id FROM scans WHERE id = $1::text::uuid FOR UPDATE`, locked.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `UPDATE scans SET deadline_at = now() - interval '1 second' WHERE id = $1::text::uuid`, inGrace.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SweepExpired(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertScanOutcome(t, ctx, store, inGrace.ID, "queued", 0)
+	assertScanOutcome(t, ctx, store, queued.ID, "failed", 0)
+	assertScanOutcome(t, ctx, store, running.ID, "partial", 1)
+	assertScanOutcome(t, ctx, store, locked.ID, "queued", 0)
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SweepExpired(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertScanOutcome(t, ctx, store, locked.ID, "failed", 0)
+	assertScanOutcome(t, ctx, store, queued.ID, "failed", 0)
+	assertScanOutcome(t, ctx, store, running.ID, "partial", 1)
+}
+
+func createResultTestScan(t *testing.T, ctx context.Context, store *Store, untilDeadline time.Duration) Scan {
+	t.Helper()
+	domain := strings.ToLower(rand.Text()) + ".example.com"
+	requested := time.Now().UTC()
+	scan := Scan{URL: "https://" + domain, Status: "queued", RequestedAt: requested, DeadlineAt: requested.Add(untilDeadline)}
+	if err := store.pool.QueryRow(ctx, `SELECT gen_random_uuid()`).Scan(&scan.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateScan(ctx, domain, scan); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for _, query := range []string{
+			`DELETE FROM outbox WHERE key = $1`,
+			`DELETE FROM findings WHERE scan_id = $1::text::uuid`,
+			`DELETE FROM scans WHERE id = $1::text::uuid`,
+		} {
+			if _, err := store.pool.Exec(ctx, query, scan.ID); err != nil {
+				t.Error(err)
+			}
+		}
+		if _, err := store.pool.Exec(ctx, `DELETE FROM sites WHERE domain = $1`, domain); err != nil {
+			t.Error(err)
+		}
+	})
+	return scan
+}
+
+func assertScanOutcome(t *testing.T, ctx context.Context, store *Store, id, status string, checkCount int) Scan {
+	t.Helper()
+	scan, err := store.GetScan(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal := status != "running" && status != "queued"
+	if scan.Status != status || (scan.CompletedAt != nil) != terminal || len(scan.Checks) != checkCount {
+		t.Fatalf("scan = %+v, want status %s, terminal=%v and %d checks", scan, status, terminal, checkCount)
+	}
+	var count int
+	var matches bool
+	if err := store.pool.QueryRow(ctx, `SELECT count(*), COALESCE(bool_and(payload->>'scan_id' = $1
+		AND payload->>'status' = $2 AND (payload->>'completed_at')::timestamptz = $3::timestamptz), false)
+		FROM outbox WHERE topic = 'scan.completed' AND key = $1`, id, status, scan.CompletedAt).Scan(&count, &matches); err != nil {
+		t.Fatal(err)
+	}
+	if terminal && (count != 1 || !matches) || !terminal && count != 0 {
+		t.Fatalf("completion count = %d, payload matches = %v, terminal = %v", count, matches, terminal)
+	}
+	return scan
+}

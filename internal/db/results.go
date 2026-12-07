@@ -1,0 +1,159 @@
+package db
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type CheckResult struct {
+	Check      string          `json:"check"`
+	Status     string          `json:"status"`
+	DurationMS int32           `json:"duration_ms"`
+	Error      string          `json:"error"`
+	Findings   json.RawMessage `json:"findings"`
+}
+
+func (s *Store) RecordResult(ctx context.Context, scanID string, result CheckResult, expected []string) error {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	payload, err := json.Marshal(struct {
+		Error    string          `json:"error"`
+		Findings json.RawMessage `json:"findings"`
+	}{Error: result.Error, Findings: result.Findings})
+	if err != nil {
+		return fmt.Errorf("encode finding payload: %w", err)
+	}
+
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var id, status string
+		err := tx.QueryRow(ctx, `SELECT id, status FROM scans WHERE id = $1::text::uuid FOR UPDATE`, scanID).Scan(&id, &status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrScanNotFound
+		}
+		if err != nil {
+			return &queryError{"lock scan", err}
+		}
+		if status != "queued" && status != "running" {
+			return nil
+		}
+
+		inserted, err := tx.Exec(ctx, `INSERT INTO findings (scan_id, "check", status, payload, duration_ms)
+			VALUES ($1::text::uuid, $2, $3, $4, $5) ON CONFLICT (scan_id, "check") DO NOTHING`,
+			id, result.Check, result.Status, payload, result.DurationMS)
+		if err != nil {
+			return &queryError{"insert finding", err}
+		}
+		if inserted.RowsAffected() == 0 {
+			return nil
+		}
+
+		var received, ok int
+		if err := tx.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE status = 'ok')
+			FROM findings WHERE scan_id = $1::text::uuid AND "check" = ANY($2::text[])`, id, expected).Scan(&received, &ok); err != nil {
+			return &queryError{"count expected findings", err}
+		}
+		if received == len(expected) {
+			return completeScan(ctx, tx, id, completionStatus(ok, received))
+		}
+		if status == "queued" {
+			if _, err := tx.Exec(ctx, `UPDATE scans SET status = 'running' WHERE id = $1::text::uuid`, id); err != nil {
+				return &queryError{"start scan", err}
+			}
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, ErrScanNotFound) {
+		return &queryError{"record result transaction", err}
+	}
+	return err
+}
+
+func (s *Store) SweepExpired(ctx context.Context) error {
+	const batchSize = 50
+	for {
+		processed, err := s.sweepExpiredBatch(ctx, batchSize)
+		if err != nil || processed < batchSize {
+			return err
+		}
+	}
+}
+
+func (s *Store) sweepExpiredBatch(ctx context.Context, batchSize int) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	var processed int
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id::text FROM scans
+			WHERE status IN ('queued', 'running') AND deadline_at < now() - interval '2 seconds'
+			ORDER BY deadline_at, id LIMIT $1 FOR UPDATE SKIP LOCKED`, batchSize)
+		if err != nil {
+			return &queryError{"lock expired scans", err}
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return &queryError{"read expired scans", err}
+		}
+		for _, id := range ids {
+			// Read findings after locking so a result committed during lock acquisition is visible.
+			var hasOK bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM findings WHERE scan_id = $1::text::uuid AND status = 'ok')`, id).Scan(&hasOK); err != nil {
+				return &queryError{"check expired scan findings", err}
+			}
+			status := "failed"
+			if hasOK {
+				status = "partial"
+			}
+			if err := completeScan(ctx, tx, id, status); err != nil {
+				return err
+			}
+		}
+		processed = len(ids)
+		return nil
+	})
+	if err != nil {
+		return 0, &queryError{"sweep expired scans transaction", err}
+	}
+	return processed, nil
+}
+
+func completionStatus(ok, received int) string {
+	switch {
+	case ok == 0:
+		return "failed"
+	case ok == received:
+		return "done"
+	default:
+		return "partial"
+	}
+}
+
+// Both callers hold the scan row lock until the status and its outbox row commit together.
+func completeScan(ctx context.Context, tx pgx.Tx, id, status string) error {
+	var completedAt time.Time
+	if err := tx.QueryRow(ctx, `UPDATE scans SET status = $2, completed_at = statement_timestamp()
+		WHERE id = $1::text::uuid RETURNING completed_at`, id, status).Scan(&completedAt); err != nil {
+		return &queryError{"complete scan", err}
+	}
+	payload, err := marshalCompleted(id, status, completedAt)
+	if err != nil {
+		return fmt.Errorf("encode scan completion: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO outbox (topic, key, payload) VALUES ('scan.completed', $1, $2)`, id, payload); err != nil {
+		return &queryError{"insert completion outbox row", err}
+	}
+	return nil
+}
+
+func marshalCompleted(id, status string, at time.Time) ([]byte, error) {
+	return json.Marshal(struct {
+		Version     int       `json:"version"`
+		ScanID      string    `json:"scan_id"`
+		Status      string    `json:"status"`
+		CompletedAt time.Time `json:"completed_at"`
+	}{Version: 1, ScanID: id, Status: status, CompletedAt: at.UTC()})
+}

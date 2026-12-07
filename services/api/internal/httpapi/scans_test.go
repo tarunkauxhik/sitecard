@@ -184,7 +184,14 @@ func TestGetScan(t *testing.T) {
 					if gotID != id {
 						t.Fatalf("unexpected lookup for %q", gotID)
 					}
-					return db.Scan{ID: id, URL: "https://example.com", Status: tc.name, RequestedAt: requested, CompletedAt: tc.completed}, tc.storeErr
+					scan := db.Scan{ID: id, URL: "https://example.com", Status: tc.name, RequestedAt: requested, CompletedAt: tc.completed}
+					if tc.completed != nil {
+						scan.Checks = []db.CheckResult{{
+							Check: "headers", Status: "ok", DurationMS: 15,
+							Findings: json.RawMessage(`[{"id":"headers.hsts_missing","severity":"warning","title":"HSTS is missing"}]`),
+						}}
+					}
+					return scan, tc.storeErr
 				}}
 			}
 			var logs strings.Builder
@@ -203,13 +210,24 @@ func TestGetScan(t *testing.T) {
 				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 					t.Fatal(err)
 				}
-				if len(got) != len(want) {
+				if len(got) != len(want)+1 {
 					t.Fatalf("body = %s, want fields %v", rec.Body, want)
 				}
 				for key, value := range want {
 					if gotValue, ok := got[key]; !ok || gotValue != value {
 						t.Fatalf("body[%q] = %v, want %v", key, gotValue, value)
 					}
+				}
+				checks, err := json.Marshal(got["checks"])
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantChecks := `[]`
+				if tc.completed != nil {
+					wantChecks = `[{"check":"headers","duration_ms":15,"error":"","findings":[{"id":"headers.hsts_missing","severity":"warning","title":"HSTS is missing"}],"status":"ok"}]`
+				}
+				if string(checks) != wantChecks {
+					t.Fatalf("checks = %s, want %s", checks, wantChecks)
 				}
 			}
 		})

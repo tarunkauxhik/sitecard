@@ -45,31 +45,8 @@ func TestFastTaskSchema(t *testing.T) {
 }
 
 func TestStorePostgres(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL is unset")
-	}
-	config, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		t.Fatal("invalid TEST_DATABASE_URL")
-	}
-	if config.ConnConfig.Database != "sitecard_test" {
-		t.Fatal("TEST_DATABASE_URL must name the sitecard_test database")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	var database string
-	if err := pool.QueryRow(ctx, `SELECT current_database()`).Scan(&database); err != nil {
-		t.Fatal(err)
-	}
-	if database != "sitecard_test" {
-		t.Fatalf("connected to %q, want sitecard_test", database)
-	}
+	store, ctx := openTestStore(t)
+	pool := store.pool
 
 	token := strings.ToLower(rand.Text())
 	domain := token + ".example.com"
@@ -93,7 +70,6 @@ func TestStorePostgres(t *testing.T) {
 		}
 	})
 
-	store := &Store{pool: pool}
 	scan := Scan{ID: firstID, URL: "https://" + domain + "/path", Status: "queued", RequestedAt: requested, DeadlineAt: requested.Add(30 * time.Second)}
 	if err := store.CreateScan(ctx, domain, scan); err != nil {
 		t.Fatal(err)
@@ -107,7 +83,7 @@ func TestStorePostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != scan.ID || got.URL != scan.URL || got.Status != "queued" || !got.RequestedAt.Equal(requested) || got.CompletedAt != nil {
+	if got.ID != scan.ID || got.URL != scan.URL || got.Status != "queued" || !got.RequestedAt.Equal(requested) || got.CompletedAt != nil || len(got.Checks) != 0 {
 		t.Fatalf("unexpected scan: %+v", got)
 	}
 	var scanCount int
@@ -163,4 +139,34 @@ func TestStorePostgres(t *testing.T) {
 	if siteExists {
 		t.Fatal("site survived failed transaction")
 	}
+}
+
+func openTestStore(t *testing.T) (*Store, context.Context) {
+	t.Helper()
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is unset")
+	}
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal("invalid TEST_DATABASE_URL")
+	}
+	if config.ConnConfig.Database != "sitecard_test" {
+		t.Fatal("TEST_DATABASE_URL must name the sitecard_test database")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	t.Cleanup(cancel)
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	var database string
+	if err := pool.QueryRow(ctx, `SELECT current_database()`).Scan(&database); err != nil {
+		t.Fatal(err)
+	}
+	if database != "sitecard_test" {
+		t.Fatalf("connected to %q, want sitecard_test", database)
+	}
+	return &Store{pool: pool}, ctx
 }

@@ -102,3 +102,24 @@ test('result examples', () => {
     'missing finding title': { ...result, findings: [{ id: finding.id, severity: 'warning' }] },
   });
 });
+
+test('completion examples', () => {
+  const completed = {
+    version: 1,
+    scan_id: scanId,
+    status: 'done',
+    completed_at: '2026-12-07T09:00:30.125Z',
+  };
+
+  checkExamples('completed', {
+    'all checks succeeded': completed,
+    'some checks succeeded': { ...completed, status: 'partial' },
+    'no checks succeeded': { ...completed, status: 'failed' },
+  }, {
+    'unsupported version': { ...completed, version: 2 },
+    'invalid scan ID': { ...completed, scan_id: 'scan-1' },
+    'nonterminal status': { ...completed, status: 'running' },
+    'timestamp without a timezone': { ...completed, completed_at: '2026-12-07T09:00:30' },
+    'missing completion time': { version: 1, scan_id: scanId, status: 'done' },
+  });
+});

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Completed",
+  "type": "object",
+  "required": ["version", "scan_id", "status", "completed_at"],
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "scan_id": { "type": "string", "format": "uuid" },
+    "status": { "enum": ["done", "partial", "failed"] },
+    "completed_at": { "type": "string", "format": "date-time" }
+  }
+}
