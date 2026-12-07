@@ -114,10 +114,11 @@ Everything runs natively on Windows. Docker only runs Kafka, Postgres and Redis 
 
 ## 6. Deploying
 
-Frontend → Vercel (auto deploy, preview per PR). Backend → the Oracle VM as Docker Compose project
-`sitecard` in `/opt/sitecard`, behind the existing nginx and Cloudflare. After checks pass on a push
-to `main`, CI publishes the ARM64 image to GHCR with the full commit SHA as its tag. A separate job
-deploys that SHA over SSH. GitHub Actions and the VM serialize deployments.
+The Step 0 API is live on the Oracle VM as Docker Compose project `sitecard` in `/opt/sitecard`,
+behind nginx and Cloudflare. `https://api.viratkohli.tech/healthz` returns `ok`. Every merge to
+`main` triggers CI. After checks pass, CI publishes the ARM64 image to GHCR with the full commit SHA
+as its tag and deploys that SHA over SSH. GitHub Actions and the VM serialize deployments. Frontend
+deploys and PR previews on Vercel come in a later step.
 
 **VM facts (checked):** aarch64, 2 CPU, 11 GiB RAM (~9 GiB free), 2 GiB swap, 68 GB disk free,
 Docker 29.8, Compose v5.6, nginx 1.24. Ports in use: 22, 80, 443, 3000, 3001, 3389, 6333, 8000.
@@ -125,56 +126,40 @@ Step 0 runs only the API, with a 128 MB limit, a read-only filesystem, and a non
 publishes the API on `127.0.0.1:8090`. Compose checks `/healthz` from inside the container.
 Scope any Docker cleanup to the `project=sitecard` label.
 
-### One-time VM setup (by hand, before the first deploy)
+### VM setup
 
-Check first, change second. Nothing here touches other projects.
+Tarun logs in from the laptop as `ubuntu` using `C:\Users\tarun\.ssh\oracle_vm.key`. The VM's
+existing `multimodal-rag` site shares nginx with Sitecard.
 
-1. Deploy user and folder:
+1. The `deploy` user is in the Docker group and owns `/opt/sitecard`. To recreate this setup, run
+   the commands below.
    ```bash
    id deploy || sudo adduser --disabled-password --gecos "" deploy
    sudo usermod -aG docker deploy
    sudo install -d -o deploy -g deploy -m 0750 /opt/sitecard
    ```
-2. Tarun copies `deploy/deploy.sh` to `/opt/sitecard/deploy.sh` and sets mode `0755`. CI sends the
-   release SHA to the installed script. Generate the CI SSH key on the laptop with
-   `ssh-keygen -t ed25519 -f $HOME\.ssh\sitecard_deploy` (press Enter twice for no passphrase).
-   Add its public key to `/home/deploy/.ssh/authorized_keys` with this prefix:
+2. After every change to `deploy/deploy.sh`, Tarun copies it to `/opt/sitecard/deploy.sh` by hand
+   and sets owner `deploy` and mode `0755`. CI sends the release SHA to the installed script.
+   The separate CI SSH key is an Ed25519 key with an empty passphrase. Its public key is installed
+   in `/home/deploy/.ssh/authorized_keys` as a forced command.
    `restrict,command="/opt/sitecard/deploy.sh" ssh-ed25519 AAAA... ci-deploy`
-3. Set the repository secrets `DEPLOY_HOST` (the VM SSH host), `DEPLOY_SSH_KEY` (the CI private key),
-   and `DEPLOY_KNOWN_HOSTS` (the full `known_hosts` entry with the VM host key verified through a
-   trusted console). Allow the deploy user to pull `ghcr.io/tarunkauxhik/sitecard-api`. For anonymous
-   pulls, make the GHCR package public after the first publish. For a private package, log in to GHCR
-   on the VM as `deploy` with a credential that has package read access.
-4. Cloudflare: `A` record `api` → VM IP, proxied; SSL mode Full (strict); Origin Certificate saved as
-   `/etc/ssl/cloudflare/origin.pem` + `origin.key` (key mode 600).
-5. nginx: add the server block below as `/etc/nginx/sites-available/sitecard-api`, link it, then
-   `sudo nginx -t && sudo systemctl reload nginx` (`-t` checks first, so other sites can't break).
-6. Nothing new to open in the firewall (80/443 already open).
-7. After the first deploy: `curl https://api.viratkohli.tech/healthz` → `ok`.
+3. GitHub repository secrets hold `DEPLOY_HOST` (the VM SSH host), `DEPLOY_SSH_KEY` (the CI private
+   key), and `DEPLOY_KNOWN_HOSTS` (the full pinned host entry). Tarun built the host entry on the VM
+   from `/etc/ssh/ssh_host_ed25519_key.pub` because the laptop's Windows `ssh-keyscan` is too old for
+   the VM's key exchange. To rebuild it, use a trusted VM session and put the exact `DEPLOY_HOST`
+   value, the key type, and the public key on one line.
+4. The GHCR package `ghcr.io/tarunkauxhik/sitecard-api` is public. The VM pulls it anonymously.
+5. Cloudflare proxies the `api` A record to the VM and uses Full (strict) TLS. nginx uses
+   `/etc/ssl/cloudflare/viratkohli.tech.pem` (mode `0644`) and
+   `/etc/ssl/cloudflare/viratkohli.tech.key` (mode `0600`).
+6. The API nginx config is `/etc/nginx/sites-available/sitecard-api`. It includes
+   `/etc/nginx/snippets/cloudflare-allow.conf`, which allows Cloudflare IP ranges and ends with
+   `deny all;`. The API proxy forwards to `127.0.0.1:8090` with
+   `client_max_body_size 16k` and `proxy_read_timeout 30s`. The SSE location is a Step 2 change.
+   Run `sudo nginx -t && sudo systemctl reload nginx` after nginx changes. The VM already has ports
+   80 and 443 open for nginx.
 
-```nginx
-server {
-  listen 443 ssl;
-  server_name api.viratkohli.tech;
-  ssl_certificate     /etc/ssl/cloudflare/origin.pem;
-  ssl_certificate_key /etc/ssl/cloudflare/origin.key;
-  # allow only Cloudflare IP ranges here (include a generated allow-list file)
-
-  location / {
-    proxy_pass http://127.0.0.1:8090;
-    proxy_set_header Host $host;
-    proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;
-  }
-
-  location ~ ^/v1/scans/[^/]+/events$ {   # SSE progress
-    proxy_pass http://127.0.0.1:8090;
-    proxy_http_version 1.1;
-    proxy_set_header Connection "";
-    proxy_buffering off;
-    proxy_read_timeout 120s;
-  }
-}
-```
+From the laptop, run `curl.exe -fsS https://api.viratkohli.tech/healthz` to check for `ok`.
 
 ### How a deploy works
 

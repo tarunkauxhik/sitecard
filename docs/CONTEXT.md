@@ -24,11 +24,11 @@ Read once at the start; keep it up to date when environments or big decisions ch
 | --- | --- | --- |
 | Laptop | Development | Windows 11 x64, PowerShell, VS Code. Repo at `C:\Users\tarun\projects\siteCard`. Go 1.27, air 1.67, Node 24, npm 11, Git, Docker Desktop, Task. No WSL setup (Docker Desktop uses it internally). |
 | AI tools | Coding | Claude Code, Codex, Cursor, Kilo Code (apps / VS Code extensions). All read `AGENTS.md`. codebase-memory MCP enabled per tool. |
-| GitHub | Code + CI | `github.com/tarunkauxhik/sitecard`, public. CI on GitHub Actions, arm64 runners. Branch → PR → squash merge. |
+| GitHub | Code + CI | `github.com/tarunkauxhik/sitecard`, public. CI on GitHub Actions, arm64 runners. CI deploys the API after checks pass on every merge to `main`. The VM pulls the public GHCR package `sitecard-api` anonymously. |
 | VM | Backend production | Oracle Cloud Always Free, Ubuntu, **aarch64 (ARM)**, 2 CPU, 11 GiB RAM (~9 GiB free), 2 GiB swap, ~68 GB disk free. Docker 29.8, Compose v5.6, nginx 1.24. Hostname `tarun-vcn`, admin user `ubuntu`. |
 | Vercel | Frontend production | Next.js app, preview deploy per PR (set up in a later step). |
-| Cloudflare | DNS, CDN, protection | Planned proxy for `api.viratkohli.tech` with SSL Full (strict) and an Origin Certificate. |
-| Domain | Public URL | `viratkohli.tech`, with the API at `api.viratkohli.tech`. |
+| Cloudflare | DNS, CDN, protection | Proxies `api.viratkohli.tech` with Full (strict) TLS and an Origin Certificate. |
+| Domain | Public URL | `viratkohli.tech`. The Step 0 API is live at `https://api.viratkohli.tech/healthz` and returns `ok`. |
 | LLM API | AI reporter | Provider/model to be decided. Key lives only on the VM (see Security). |
 
 ---
@@ -41,7 +41,7 @@ Other projects already run on this VM. Sitecard must never break them.
 
 | Port / service | What |
 | --- | --- |
-| 80, 443 | nginx (serves other sites; Sitecard adds one server block) |
+| 80, 443 | nginx serves `multimodal-rag` and `sitecard-api` |
 | 22 | SSH |
 | 127.0.0.1:3000 | a Next.js server |
 | 127.0.0.1:3001 | a Node server |
@@ -53,10 +53,17 @@ Other projects already run on this VM. Sitecard must never break them.
 
 **Sitecard rules on the VM**
 - Lives in `/opt/sitecard`, Docker Compose project name `sitecard`, owned by user `deploy`.
-- Only the api publishes a port: `127.0.0.1:8090`. Kafka, Postgres, Redis publish nothing.
-- Every container has CPU and memory limits (total ~4 GB). See `PLAYBOOK.md` section 6.
+- Step 0 runs the API on `127.0.0.1:8090` with a 128 MB memory limit. The production design keeps
+  Kafka, Postgres, and Redis on internal networks. As services are added, set CPU and memory limits
+  per container and budget about 4 GB of memory in total.
+- Tarun's laptop key for the `ubuntu` login is `C:\Users\tarun\.ssh\oracle_vm.key`. After each
+  change to `deploy/deploy.sh`, Tarun copies it to `/opt/sitecard/deploy.sh` by hand, with owner
+  `deploy` and mode `0755`.
 - Own Docker networks only. Docker cleanup always filters by label `project=sitecard`.
-- nginx changes: add a new file, run `sudo nginx -t` before every reload.
+- Sitecard's nginx config is `/etc/nginx/sites-available/sitecard-api`. It includes
+  `/etc/nginx/snippets/cloudflare-allow.conf` to allow Cloudflare IPs and deny all other traffic.
+  Run `sudo nginx -t` before every reload. Certificate paths and nginx limits are in
+  `PLAYBOOK.md` section 6.
 - The browser worker can reach the internet only through the egress proxy, which also blocks
   private IPs and the VM's own public IP, so scanned pages can't reach other projects.
 - AI tools never get SSH access to the VM. Tarun runs every VM command.
