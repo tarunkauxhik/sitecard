@@ -70,7 +70,8 @@ func TestStorePostgres(t *testing.T) {
 		}
 	})
 
-	scan := Scan{ID: firstID, URL: "https://" + domain + "/path", Status: "queued", RequestedAt: requested, DeadlineAt: requested.Add(30 * time.Second)}
+	// The apostrophe must round-trip as data through the SQL parameters.
+	scan := Scan{ID: firstID, URL: "https://" + domain + "/reader's-guide", Status: "queued", RequestedAt: requested, DeadlineAt: requested.Add(30 * time.Second)}
 	if err := store.CreateScan(ctx, domain, scan); err != nil {
 		t.Fatal(err)
 	}

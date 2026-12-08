@@ -1,6 +1,6 @@
 # Status
 
-Steps 0 and 1 are complete. Step 2 is in progress. See `PLAN.md` section 11.
+Steps 0 and 1 are complete. Step 2 task 6 is implemented on `test/ssrf-table`. See `PLAN.md` section 11.
 
 The Step 0 API is live at `https://api.viratkohli.tech/healthz` and returns `ok`.
 
@@ -84,11 +84,18 @@ Done:
   disconnect. The web report reconnects after a normal close and starts one-second polling after
   two consecutive connections fail before delivering an event.
 
+- Step 2 task 6 adds a shared 35-case SSRF table for scan submission, the fast worker fetch, and
+  the raw TLS dial. The source-scan test checks Go code for network calls that bypass netguard.
+  A check must succeed before its findings can lower or cap the grade. The security model and
+  verification steps are in [SECURITY.md](SECURITY.md).
+- The web app includes Vercel Web Analytics for page views and Speed Insights for Core Web Vitals.
+
 Next:
 
 1. Before merging `feat/live-progress`, confirm the Redis setup and copy `REDIS_URL` from
    `api.env` into `aggregator.env` using `PLAYBOOK.md` section 6, VM setup step 9.
-2. Continue Step 2 with the full SSRF test table per `PLAN.md` section 11.
+2. Review Step 2 task 6, then start Step 3 with the browser worker and its egress proxy.
+3. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
 
 Open problems:
 
@@ -123,3 +130,7 @@ snapshot, check updates, and completion on one SSE request with no browser-side 
 through Node's EventSource. With local Redis stopped, a second scan completed on one stream
 through the Postgres fallback. Redis was restarted. The browser Network tab remains unverified
 because the browser host was unavailable.
+
+Verification (2026-12-08), `test/ssrf-table`. `task test` with local Postgres, Kafka, and Redis,
+`task lint`, and the web production build passed. All 35 SSRF cases and the Go source scan passed.
+Vercel dashboard events still need deployment verification.

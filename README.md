@@ -8,3 +8,4 @@ Work in progress. Live: https://viratkohli.tech
 - What we're building and why: [docs/PLAN.md](docs/PLAN.md)
 - How we work and deploy: [docs/PLAYBOOK.md](docs/PLAYBOOK.md)
 - Where we are now: [docs/STATUS.md](docs/STATUS.md)
+- [Security model and verification](docs/SECURITY.md)

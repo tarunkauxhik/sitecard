@@ -28,6 +28,9 @@ func Calculate(results []CheckResult) Scores {
 	var hasCritical bool
 	var total, count int
 	for _, result := range results {
+		if result.Status != "ok" {
+			continue
+		}
 		var checkScore **int
 		switch result.Check {
 		case "headers":
@@ -48,12 +51,10 @@ func Calculate(results []CheckResult) Scores {
 				score -= 15
 			}
 		}
-		if result.Status == "ok" {
-			score = max(0, score)
-			*checkScore = &score
-			total += score
-			count++
-		}
+		score = max(0, score)
+		*checkScore = &score
+		total += score
+		count++
 	}
 	if count == 0 {
 		return scores
