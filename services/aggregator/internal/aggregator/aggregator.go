@@ -15,12 +15,17 @@ import (
 	"github.com/tarunkauxhik/sitecard/contracts"
 	"github.com/tarunkauxhik/sitecard/internal/bus"
 	"github.com/tarunkauxhik/sitecard/internal/db"
+	"github.com/tarunkauxhik/sitecard/internal/progress"
 )
 
 var fastChecks = [...]string{"headers", "dns_tls", "tech"}
 
-func Run(ctx context.Context, consumer bus.Consumer, store *db.Store, logger *slog.Logger) error {
-	handle, err := newResultHandler(store.RecordResult)
+type publishProgress func(context.Context, string, progress.Event) error
+type notifyProgress func(context.Context, string, progress.Event)
+
+func Run(ctx context.Context, consumer bus.Consumer, store *db.Store, logger *slog.Logger, publish publishProgress) error {
+	notify := progressNotifier(logger, publish)
+	handle, err := newResultHandler(store.RecordResult, notify)
 	if err != nil {
 		return fmt.Errorf("configure result handler: %w", err)
 	}
@@ -36,7 +41,10 @@ func Run(ctx context.Context, consumer bus.Consumer, store *db.Store, logger *sl
 			case <-sweepCtx.Done():
 				return
 			case <-ticker.C:
-				if err := store.SweepExpired(sweepCtx); err != nil && sweepCtx.Err() == nil {
+				err := store.SweepExpired(sweepCtx, func(id, status string) {
+					notify(sweepCtx, id, progress.Event{Type: "completed", Status: status})
+				})
+				if err != nil && sweepCtx.Err() == nil {
 					logger.ErrorContext(sweepCtx, "sweep expired scans", "err", err)
 				}
 			}
@@ -49,7 +57,17 @@ func Run(ctx context.Context, consumer bus.Consumer, store *db.Store, logger *sl
 	return err
 }
 
-func newResultHandler(record func(context.Context, string, db.CheckResult, []string) error) (func(context.Context, bus.Message) error, error) {
+func progressNotifier(logger *slog.Logger, publish publishProgress) notifyProgress {
+	return func(ctx context.Context, id string, event progress.Event) {
+		ctx, cancel := context.WithTimeout(ctx, progress.RedisTimeout)
+		defer cancel()
+		if err := publish(ctx, id, event); err != nil {
+			logger.WarnContext(ctx, "publish scan progress failed", "scan_id", id, "event_type", event.Type)
+		}
+	}
+}
+
+func newResultHandler(record func(context.Context, string, db.CheckResult, []string) (bool, string, error), notify notifyProgress) (func(context.Context, bus.Message) error, error) {
 	document, err := jsonschema.UnmarshalJSON(strings.NewReader(contracts.ResultSchema))
 	if err != nil {
 		return nil, fmt.Errorf("decode result schema: %w", err)
@@ -88,12 +106,20 @@ func newResultHandler(record func(context.Context, string, db.CheckResult, []str
 			Check: fields["check"].(string), Status: fields["status"].(string),
 			DurationMS: int32(duration), Error: message, Findings: findings,
 		}
-		err = record(ctx, scanID, result, fastChecks[:])
+		saved, completed, err := record(ctx, scanID, result, fastChecks[:])
 		if errors.Is(err, db.ErrScanNotFound) {
 			return fmt.Errorf("%w: unknown scan ID", bus.ErrPoison)
 		}
 		if err != nil {
 			return fmt.Errorf("record result: %w", err)
+		}
+		if saved && notify != nil {
+			event := progress.Event{Type: "check", Check: result.Check, Status: result.Status}
+			if completed != "" {
+				// The terminal update includes the result that completed the scan.
+				event = progress.Event{Type: "completed", Status: completed}
+			}
+			notify(ctx, scanID, event)
 		}
 		return nil
 	}, nil

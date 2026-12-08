@@ -112,7 +112,7 @@ func TestPostScan(t *testing.T) {
 			}
 			req.Header.Set("Content-Type", tc.mediaType)
 			rec := httptest.NewRecorder()
-			NewRouter(store, guard, logger, nil, nil, false).ServeHTTP(rec, req)
+			NewRouter(store, guard, logger, nil, nil, false, nil).ServeHTTP(rec, req)
 
 			checkJSONResponse(t, rec, tc.want, tc.code)
 			switch tc.want {
@@ -154,7 +154,7 @@ func TestPostScanCancelsSlowStore(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/scans", strings.NewReader(`{"url":"example.com"}`)).WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	NewRouter(store, guard, slog.New(slog.NewJSONHandler(io.Discard, nil)), nil, nil, false).ServeHTTP(rec, req)
+	NewRouter(store, guard, slog.New(slog.NewJSONHandler(io.Discard, nil)), nil, nil, false, nil).ServeHTTP(rec, req)
 	checkJSONResponse(t, rec, 503, "unavailable")
 }
 
@@ -203,7 +203,7 @@ func TestGetScan(t *testing.T) {
 			}
 			var logs strings.Builder
 			rec := httptest.NewRecorder()
-			NewRouter(store, nil, slog.New(slog.NewJSONHandler(&logs, nil)), nil, nil, false).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/scans/"+tc.id, nil))
+			NewRouter(store, nil, slog.New(slog.NewJSONHandler(&logs, nil)), nil, nil, false, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/scans/"+tc.id, nil))
 			checkJSONResponse(t, rec, tc.want, tc.code)
 			if tc.code == "unavailable" && (!strings.Contains(logs.String(), `"scan_id":"`+id+`"`) || strings.Contains(rec.Body.String(), internalError)) {
 				t.Fatalf("body = %s, logs = %s", rec.Body, &logs)

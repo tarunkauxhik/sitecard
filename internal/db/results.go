@@ -20,7 +20,8 @@ type CheckResult struct {
 	Findings   json.RawMessage `json:"findings"`
 }
 
-func (s *Store) RecordResult(ctx context.Context, scanID string, result CheckResult, expected []string) error {
+// RecordResult returns whether a new result committed and the terminal status, if it completed the scan.
+func (s *Store) RecordResult(ctx context.Context, scanID string, result CheckResult, expected []string) (bool, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	payload, err := json.Marshal(struct {
@@ -28,9 +29,11 @@ func (s *Store) RecordResult(ctx context.Context, scanID string, result CheckRes
 		Findings json.RawMessage `json:"findings"`
 	}{Error: result.Error, Findings: result.Findings})
 	if err != nil {
-		return fmt.Errorf("encode finding payload: %w", err)
+		return false, "", fmt.Errorf("encode finding payload: %w", err)
 	}
 
+	var saved bool
+	var completed string
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var id, status string
 		err := tx.QueryRow(ctx, `SELECT id, status FROM scans WHERE id = $1::text::uuid FOR UPDATE`, scanID).Scan(&id, &status)
@@ -53,6 +56,7 @@ func (s *Store) RecordResult(ctx context.Context, scanID string, result CheckRes
 		if inserted.RowsAffected() == 0 {
 			return nil
 		}
+		saved = true
 
 		var received, ok int
 		if err := tx.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE status = 'ok')
@@ -60,7 +64,8 @@ func (s *Store) RecordResult(ctx context.Context, scanID string, result CheckRes
 			return &queryError{"count expected findings", err}
 		}
 		if received == len(expected) {
-			return completeScan(ctx, tx, id, completionStatus(ok, received))
+			completed = completionStatus(ok, received)
+			return completeScan(ctx, tx, id, completed)
 		}
 		if status == "queued" {
 			if _, err := tx.Exec(ctx, `UPDATE scans SET status = 'running' WHERE id = $1::text::uuid`, id); err != nil {
@@ -70,25 +75,36 @@ func (s *Store) RecordResult(ctx context.Context, scanID string, result CheckRes
 		return nil
 	})
 	if err != nil && !errors.Is(err, ErrScanNotFound) {
-		return &queryError{"record result transaction", err}
+		err = &queryError{"record result transaction", err}
 	}
-	return err
+	if err != nil {
+		return false, "", err
+	}
+	return saved, completed, nil
 }
 
-func (s *Store) SweepExpired(ctx context.Context) error {
+func (s *Store) SweepExpired(ctx context.Context, afterCommit func(id, status string)) error {
 	const batchSize = 50
 	for {
-		processed, err := s.sweepExpiredBatch(ctx, batchSize)
-		if err != nil || processed < batchSize {
+		completed, err := s.sweepExpiredBatch(ctx, batchSize)
+		if err != nil {
 			return err
+		}
+		for _, scan := range completed {
+			afterCommit(scan.id, scan.status)
+		}
+		if len(completed) < batchSize {
+			return nil
 		}
 	}
 }
 
-func (s *Store) sweepExpiredBatch(ctx context.Context, batchSize int) (int, error) {
+type sweptScan struct{ id, status string }
+
+func (s *Store) sweepExpiredBatch(ctx context.Context, batchSize int) ([]sweptScan, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	var processed int
+	var completed []sweptScan
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT id::text FROM scans
 			WHERE status IN ('queued', 'running') AND deadline_at < now() - interval '2 seconds'
@@ -113,14 +129,14 @@ func (s *Store) sweepExpiredBatch(ctx context.Context, batchSize int) (int, erro
 			if err := completeScan(ctx, tx, id, status); err != nil {
 				return err
 			}
+			completed = append(completed, sweptScan{id, status})
 		}
-		processed = len(ids)
 		return nil
 	})
 	if err != nil {
-		return 0, &queryError{"sweep expired scans transaction", err}
+		return nil, &queryError{"sweep expired scans transaction", err}
 	}
-	return processed, nil
+	return completed, nil
 }
 
 func completionStatus(ok, received int) string {

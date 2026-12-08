@@ -18,6 +18,7 @@ import (
 	"github.com/tarunkauxhik/sitecard/internal/db"
 	"github.com/tarunkauxhik/sitecard/internal/netguard"
 	"github.com/tarunkauxhik/sitecard/internal/outbox"
+	"github.com/tarunkauxhik/sitecard/internal/progress"
 	"github.com/tarunkauxhik/sitecard/internal/ratelimit"
 	"github.com/tarunkauxhik/sitecard/services/api/internal/httpapi"
 )
@@ -42,6 +43,12 @@ func main() {
 		os.Exit(1)
 	}
 	defer limits.Close()
+	updates, err := progress.Open(os.Getenv("REDIS_URL"))
+	if err != nil {
+		logger.Error("configure scan progress", "err", err)
+		os.Exit(1)
+	}
+	defer updates.Close()
 	trustCF := os.Getenv("TRUST_CF_CONNECTING_IP") == "true"
 	allowedOrigins := httpapi.ParseAllowedOrigins(os.Getenv("ALLOWED_ORIGINS"))
 
@@ -69,10 +76,10 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           httpapi.NewRouter(scanStore, guard, logger, allowedOrigins, limits, trustCF),
+		Handler:           httpapi.NewRouter(scanStore, guard, logger, allowedOrigins, limits, trustCF, httpapi.NewScanStreams(updates.Subscribe, ctx.Done())),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      30 * time.Second, // revisit when SSE progress is added
+		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 

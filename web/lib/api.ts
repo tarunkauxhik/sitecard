@@ -79,7 +79,9 @@ function apiURL(path: string): string {
 async function request(path: string, init?: RequestInit): Promise<unknown> {
   let res: Response;
   try {
-    res = await fetch(apiURL(path), { ...init, signal: AbortSignal.timeout(10_000) });
+    const timeout = AbortSignal.timeout(10_000);
+    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    res = await fetch(apiURL(path), { ...init, signal });
   } catch {
     throw new ApiError("network", NETWORK_MESSAGE);
   }
@@ -100,6 +102,10 @@ export async function startScan(url: string): Promise<string> {
   return body.scan_id;
 }
 
-export async function getScan(id: string): Promise<Scan> {
-  return (await request(`/v1/scans/${encodeURIComponent(id)}`, { cache: "no-store" })) as Scan;
+export async function getScan(id: string, signal?: AbortSignal): Promise<Scan> {
+  return (await request(`/v1/scans/${encodeURIComponent(id)}`, { cache: "no-store", signal })) as Scan;
+}
+
+export function scanEventsURL(id: string): string {
+  return apiURL(`/v1/scans/${encodeURIComponent(id)}/events`);
 }

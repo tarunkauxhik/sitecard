@@ -14,6 +14,7 @@ import (
 
 	"github.com/tarunkauxhik/sitecard/internal/bus/kafka"
 	"github.com/tarunkauxhik/sitecard/internal/db"
+	"github.com/tarunkauxhik/sitecard/internal/progress"
 	"github.com/tarunkauxhik/sitecard/services/aggregator/internal/aggregator"
 )
 
@@ -29,7 +30,7 @@ func main() {
 	slog.SetDefault(logger)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	go heartbeat(ctx)
-	err := run(ctx, logger, os.Getenv("DATABASE_URL"), os.Getenv("KAFKA_BROKERS"))
+	err := run(ctx, logger, os.Getenv("DATABASE_URL"), os.Getenv("KAFKA_BROKERS"), os.Getenv("REDIS_URL"))
 	stop()
 	if err != nil {
 		logger.Error("aggregator stopped", "err", err)
@@ -38,10 +39,15 @@ func main() {
 	logger.Info("aggregator stopped")
 }
 
-func run(ctx context.Context, logger *slog.Logger, dsn, brokers string) error {
+func run(ctx context.Context, logger *slog.Logger, dsn, brokers, redisURL string) error {
 	if dsn == "" {
 		return errors.New("DATABASE_URL is required")
 	}
+	updates, err := progress.Open(redisURL)
+	if err != nil {
+		return fmt.Errorf("configure scan progress: %w", err)
+	}
+	defer updates.Close()
 	consumer, err := kafka.NewConsumer(brokers)
 	if err != nil {
 		return fmt.Errorf("configure result consumer: %w", err)
@@ -51,7 +57,7 @@ func run(ctx context.Context, logger *slog.Logger, dsn, brokers string) error {
 		return err
 	}
 	defer store.Close()
-	return aggregator.Run(ctx, consumer, store, logger)
+	return aggregator.Run(ctx, consumer, store, logger, updates.Publish)
 }
 
 // The container healthcheck runs "aggregator healthcheck", which checks that the

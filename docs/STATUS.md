@@ -78,12 +78,17 @@ Done:
   paths. `GET /v1/scans/{id}` includes `score`, with `null` for scans without a report. The web
   report shows the grade, overall and per-check scores, and the findings that drove the grade.
 
+- Step 2 task 5 is implemented on `feat/live-progress`. The aggregator publishes check and
+  completion events after commit, including deadline completions. The SSE API sends snapshots and
+  updates from Postgres, rechecks every 5 seconds, and releases the subscription and IP slot on
+  disconnect. The web report reconnects after a normal close and starts one-second polling after
+  two consecutive connections fail before delivering an event.
+
 Next:
 
-1. Before merging `feat/rate-limit`, verify the nginx Cloudflare-only path, install the updated
-   `deploy.sh`, create `redis.env`, and add `REDIS_URL` and `TRUST_CF_CONNECTING_IP=true` to `api.env`.
-   Follow `PLAYBOOK.md` section 6, VM setup step 8.
-2. Continue Step 2 with SSE progress per `PLAN.md` section 11.
+1. Before merging `feat/live-progress`, confirm the Redis setup and copy `REDIS_URL` from
+   `api.env` into `aggregator.env` using `PLAYBOOK.md` section 6, VM setup step 9.
+2. Continue Step 2 with the full SSRF test table per `PLAN.md` section 11.
 
 Open problems:
 
@@ -111,3 +116,10 @@ Verification (2026-12-08), `feat/scoring`. `task test` with local Postgres, Kafk
 `github.com`. The HTTP-only `httpforever.com` scan returned C (100/100 from Security headers),
 with SSL & DNS unavailable and a critical HTTPS finding capping the grade. Both local report
 routes responded. Web tests rendered the grade and explanation, and browser access was unavailable.
+
+Verification (2026-12-08), `feat/live-progress`. `task test` with local Postgres, Kafka, and Redis,
+`task lint`, and the web production build passed. The actual report client received a queued
+snapshot, check updates, and completion on one SSE request with no browser-side polling when run
+through Node's EventSource. With local Redis stopped, a second scan completed on one stream
+through the Postgres fallback. Redis was restarted. The browser Network tab remains unverified
+because the browser host was unavailable.
