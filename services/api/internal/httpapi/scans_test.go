@@ -168,14 +168,16 @@ func TestGetScan(t *testing.T) {
 		want           int
 		storeErr       error
 		completed      *time.Time
+		score          string
 	}{
-		{"queued", id, "", 200, nil, nil},
-		{"done", id, "", 200, nil, &completed},
-		{"bad UUID", "not-a-uuid", "invalid_scan_id", 400, nil, nil},
-		{"bad UUID separators", "0542dee4_6893_46e3_858f_ce12a8375d66", "invalid_scan_id", 400, nil, nil},
-		{"unknown", id, "not_found", 404, db.ErrScanNotFound, nil},
-		{"store failure", id, "unavailable", 503, errors.New(internalError), nil},
-		{"missing database", id, "not_configured", 503, nil, nil},
+		{"queued", id, "", 200, nil, nil, "null"},
+		{"done", id, "", 200, nil, &completed, `{"checks":{"dns_tls":null,"headers":85},"grade":"B","overall":85,"version":1}`},
+		{"failed", id, "", 200, nil, &completed, `{"checks":{"dns_tls":null,"headers":null},"grade":null,"overall":null,"version":1}`},
+		{"bad UUID", "not-a-uuid", "invalid_scan_id", 400, nil, nil, ""},
+		{"bad UUID separators", "0542dee4_6893_46e3_858f_ce12a8375d66", "invalid_scan_id", 400, nil, nil, ""},
+		{"unknown", id, "not_found", 404, db.ErrScanNotFound, nil, ""},
+		{"store failure", id, "unavailable", 503, errors.New(internalError), nil, ""},
+		{"missing database", id, "not_configured", 503, nil, nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var store ScanStore
@@ -185,11 +187,16 @@ func TestGetScan(t *testing.T) {
 						t.Fatalf("unexpected lookup for %q", gotID)
 					}
 					scan := db.Scan{ID: id, URL: "https://example.com", Status: tc.name, RequestedAt: requested, CompletedAt: tc.completed}
-					if tc.completed != nil {
+					if tc.name == "done" {
 						scan.Checks = []db.CheckResult{{
 							Check: "headers", Status: "ok", DurationMS: 15,
 							Findings: json.RawMessage(`[{"id":"headers.hsts_missing","severity":"warning","title":"HSTS is missing"}]`),
 						}}
+					}
+					if tc.want == http.StatusOK {
+						if err := json.Unmarshal([]byte(tc.score), &scan.Score); err != nil {
+							t.Fatal(err)
+						}
 					}
 					return scan, tc.storeErr
 				}}
@@ -210,7 +217,7 @@ func TestGetScan(t *testing.T) {
 				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 					t.Fatal(err)
 				}
-				if len(got) != len(want)+1 {
+				if len(got) != len(want)+2 {
 					t.Fatalf("body = %s, want fields %v", rec.Body, want)
 				}
 				for key, value := range want {
@@ -218,12 +225,16 @@ func TestGetScan(t *testing.T) {
 						t.Fatalf("body[%q] = %v, want %v", key, gotValue, value)
 					}
 				}
+				score, err := json.Marshal(got["score"])
+				if _, ok := got["score"]; !ok || err != nil || string(score) != tc.score {
+					t.Fatalf("score = %s, err = %v, want %s", score, err, tc.score)
+				}
 				checks, err := json.Marshal(got["checks"])
 				if err != nil {
 					t.Fatal(err)
 				}
 				wantChecks := `[]`
-				if tc.completed != nil {
+				if tc.name == "done" {
 					wantChecks = `[{"check":"headers","duration_ms":15,"error":"","findings":[{"id":"headers.hsts_missing","severity":"warning","title":"HSTS is missing"}],"status":"ok"}]`
 				}
 				if string(checks) != wantChecks {

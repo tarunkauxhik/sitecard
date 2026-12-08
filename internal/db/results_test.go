@@ -50,10 +50,11 @@ func TestRecordResultPostgres(t *testing.T) {
 		name     string
 		expected []string
 		results  []CheckResult
+		score    string
 	}{
-		{"done", []string{"headers"}, []CheckResult{headers}},
-		{"partial", []string{"headers", "dns_tls"}, []CheckResult{headers, dnsTimeout}},
-		{"failed", []string{"headers"}, []CheckResult{timeout}},
+		{"done", []string{"headers"}, []CheckResult{headers}, `{"overall":85,"grade":"B","checks":{"headers":85,"dns_tls":null}}`},
+		{"partial", []string{"headers", "dns_tls"}, []CheckResult{headers, dnsTimeout}, `{"overall":85,"grade":"B","checks":{"headers":85,"dns_tls":null}}`},
+		{"failed", []string{"headers"}, []CheckResult{timeout}, noScores},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			scan := createResultTestScan(t, ctx, store, time.Minute)
@@ -63,6 +64,7 @@ func TestRecordResultPostgres(t *testing.T) {
 				}
 				if i+1 < len(tt.results) {
 					assertScanOutcome(t, ctx, store, scan.ID, "running", 1)
+					assertReport(t, ctx, store, scan.ID, "")
 					var received time.Time
 					if err := store.pool.QueryRow(ctx, `SELECT received_at FROM findings WHERE scan_id = $1::text::uuid AND "check" = 'headers'`, scan.ID).Scan(&received); err != nil {
 						t.Fatal(err)
@@ -84,6 +86,7 @@ func TestRecordResultPostgres(t *testing.T) {
 				}
 			}
 			after := assertScanOutcome(t, ctx, store, scan.ID, tt.name, len(tt.results))
+			assertReport(t, ctx, store, scan.ID, tt.score)
 			if !after.CompletedAt.Equal(*before.CompletedAt) {
 				t.Fatalf("late result changed completion time from %v to %v", before.CompletedAt, after.CompletedAt)
 			}
@@ -129,6 +132,8 @@ func TestSweepExpiredPostgres(t *testing.T) {
 	assertScanOutcome(t, ctx, store, queued.ID, "failed", 0)
 	assertScanOutcome(t, ctx, store, running.ID, "partial", 1)
 	assertScanOutcome(t, ctx, store, locked.ID, "queued", 0)
+	assertReport(t, ctx, store, inGrace.ID, "")
+	assertReport(t, ctx, store, locked.ID, "")
 	if err := lock.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -138,6 +143,65 @@ func TestSweepExpiredPostgres(t *testing.T) {
 	assertScanOutcome(t, ctx, store, locked.ID, "failed", 0)
 	assertScanOutcome(t, ctx, store, queued.ID, "failed", 0)
 	assertScanOutcome(t, ctx, store, running.ID, "partial", 1)
+	assertReport(t, ctx, store, locked.ID, noScores)
+	assertReport(t, ctx, store, queued.ID, noScores)
+	assertReport(t, ctx, store, running.ID, `{"overall":100,"grade":"A","checks":{"headers":100,"dns_tls":null}}`)
+}
+
+func TestReportCompletionRollsBackPostgres(t *testing.T) {
+	store, ctx := openTestStore(t)
+	scan := createResultTestScan(t, ctx, store, time.Minute)
+	lock, err := store.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(ctx)
+	if _, err := lock.Exec(ctx, `LOCK TABLE outbox IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	result := CheckResult{Check: "headers", Status: "ok", Findings: json.RawMessage("[]")}
+	expected := []string{"headers"}
+	if err := store.RecordResult(ctx, scan.ID, result, expected); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "insert completion outbox") {
+		t.Fatalf("record result = %v, want a timeout inserting the completion outbox row", err)
+	}
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertScanOutcome(t, ctx, store, scan.ID, "queued", 0)
+	assertReport(t, ctx, store, scan.ID, "")
+	if err := store.RecordResult(ctx, scan.ID, result, expected); err != nil {
+		t.Fatal(err)
+	}
+	assertReport(t, ctx, store, scan.ID, `{"overall":100,"grade":"A","checks":{"headers":100,"dns_tls":null}}`)
+}
+
+const noScores = `{"overall":null,"grade":null,"checks":{"headers":null,"dns_tls":null}}`
+
+func assertReport(t *testing.T, ctx context.Context, store *Store, id, want string) {
+	t.Helper()
+	var count int
+	var matches bool
+	if err := store.pool.QueryRow(ctx, `SELECT count(*), COALESCE(bool_and(score_version = 1 AND created_at IS NOT NULL
+		AND scores = NULLIF($2, '')::jsonb), false) FROM reports WHERE scan_id = $1::text::uuid`, id, want).Scan(&count, &matches); err != nil {
+		t.Fatal(err)
+	}
+	scan, err := store.GetScan(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want == "" {
+		if count != 0 || scan.Score != nil {
+			t.Fatalf("found %d reports and scan score %+v before completion", count, scan.Score)
+		}
+		return
+	}
+	if count != 1 || !matches || scan.Score == nil || scan.Score.Version != 1 {
+		t.Fatalf("report count = %d, scores match = %t, scan score = %+v, want one version 1 report with %s", count, matches, scan.Score, want)
+	}
+	scores, err := json.Marshal(scan.Score.Scores)
+	if err != nil || string(scores) != want {
+		t.Fatalf("scan scores = %s, err = %v, want %s", scores, err, want)
+	}
 }
 
 func createResultTestScan(t *testing.T, ctx context.Context, store *Store, untilDeadline time.Duration) Scan {
@@ -157,6 +221,7 @@ func createResultTestScan(t *testing.T, ctx context.Context, store *Store, until
 		for _, query := range []string{
 			`DELETE FROM outbox WHERE key = $1`,
 			`DELETE FROM findings WHERE scan_id = $1::text::uuid`,
+			`DELETE FROM reports WHERE scan_id = $1::text::uuid`,
 			`DELETE FROM scans WHERE id = $1::text::uuid`,
 		} {
 			if _, err := store.pool.Exec(ctx, query, scan.ID); err != nil {

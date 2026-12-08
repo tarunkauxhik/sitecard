@@ -147,7 +147,8 @@ func (h scanHandler) get(w http.ResponseWriter, r *http.Request) {
 		RequestedAt time.Time        `json:"requested_at"`
 		CompletedAt *time.Time       `json:"completed_at"`
 		Checks      []db.CheckResult `json:"checks"`
-	}{scan.ID, scan.URL, scan.Status, scan.RequestedAt.UTC(), scan.CompletedAt, scan.Checks})
+		Score       *db.Score        `json:"score"`
+	}{scan.ID, scan.URL, scan.Status, scan.RequestedAt.UTC(), scan.CompletedAt, scan.Checks, scan.Score})
 }
 
 func newScanID() string {

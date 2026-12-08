@@ -18,6 +18,13 @@ export type CheckResult = {
 
 export type ScanStatus = "queued" | "running" | "done" | "partial" | "failed";
 
+export type ScanScore = {
+  overall: number | null;
+  grade: "A" | "B" | "C" | "D" | "F" | null;
+  version: number;
+  checks: { headers: number | null; dns_tls: number | null };
+};
+
 export type Scan = {
   scan_id: string;
   url: string;
@@ -25,6 +32,7 @@ export type Scan = {
   requested_at: string;
   completed_at: string | null;
   checks: CheckResult[];
+  score: ScanScore | null;
 };
 
 export const FINAL_STATUSES: ReadonlySet<ScanStatus> = new Set(["done", "partial", "failed"]);

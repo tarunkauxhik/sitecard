@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/tarunkauxhik/sitecard/internal/scoring"
 )
 
 type CheckResult struct {
@@ -132,12 +134,15 @@ func completionStatus(ok, received int) string {
 	}
 }
 
-// Both callers hold the scan row lock until the status and its outbox row commit together.
+// Both callers hold the scan row lock until the status, report, and outbox row commit together.
 func completeScan(ctx context.Context, tx pgx.Tx, id, status string) error {
 	var completedAt time.Time
 	if err := tx.QueryRow(ctx, `UPDATE scans SET status = $2, completed_at = statement_timestamp()
 		WHERE id = $1::text::uuid RETURNING completed_at`, id, status).Scan(&completedAt); err != nil {
 		return &queryError{"complete scan", err}
+	}
+	if err := insertReport(ctx, tx, id); err != nil {
+		return err
 	}
 	payload, err := marshalCompleted(id, status, completedAt)
 	if err != nil {
@@ -145,6 +150,27 @@ func completeScan(ctx context.Context, tx pgx.Tx, id, status string) error {
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO outbox (topic, key, payload) VALUES ('scan.completed', $1, $2)`, id, payload); err != nil {
 		return &queryError{"insert completion outbox row", err}
+	}
+	return nil
+}
+
+func insertReport(ctx context.Context, tx pgx.Tx, id string) error {
+	rows, err := tx.Query(ctx, `SELECT "check", status, payload->'findings' FROM findings
+		WHERE scan_id = $1::text::uuid AND "check" IN ('headers', 'dns_tls')`, id)
+	if err != nil {
+		return &queryError{"query findings for report", err}
+	}
+	checks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (scoring.CheckResult, error) {
+		var check scoring.CheckResult
+		err := row.Scan(&check.Check, &check.Status, &check.Findings)
+		return check, err
+	})
+	if err != nil {
+		return &queryError{"read findings for report", err}
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO reports (scan_id, scores, score_version)
+		VALUES ($1::text::uuid, $2, $3)`, id, scoring.Calculate(checks), scoring.ScoreVersion); err != nil {
+		return &queryError{"insert scan report", err}
 	}
 	return nil
 }

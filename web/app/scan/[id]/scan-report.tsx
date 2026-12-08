@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ApiError, type CheckResult, FINAL_STATUSES, NETWORK_MESSAGE, type Scan, type ScanStatus, getScan } from "@/lib/api";
 import { evidenceText, groupFindings, groupTechFindings } from "@/lib/findings";
+import { SCORED_CHECK_NAMES, ScoreSummary } from "./score-summary";
 
 const POLL_MS = 1000;
 const MAX_POLL_MS = 60_000;
@@ -17,8 +18,7 @@ const STATUS_TEXT: Record<ScanStatus, string> = {
 };
 
 const CHECK_NAMES: Record<string, string> = {
-  headers: "Security headers",
-  dns_tls: "SSL & DNS",
+  ...SCORED_CHECK_NAMES,
   tech: "Tech stack",
   perf: "Performance",
   screenshot: "Screenshot",
@@ -75,6 +75,14 @@ export function ScanReport({ id }: { id: string }) {
     };
   }, [id]);
 
+  const isFinal = scan && FINAL_STATUSES.has(scan.status);
+  const checks = new Map<string, CheckResult | undefined>(scan?.checks.map((check) => [check.check, check]));
+  if (isFinal) {
+    for (const name of Object.keys(SCORED_CHECK_NAMES)) {
+      if (!checks.has(name)) checks.set(name, undefined);
+    }
+  }
+
   return (
     <>
       <p>
@@ -87,6 +95,7 @@ export function ScanReport({ id }: { id: string }) {
       </h1>
 
       <div aria-live="polite" className="mt-4 space-y-2">
+        {scan && (scan.score || isFinal) && <ScoreSummary score={scan.score} checks={scan.checks} />}
         {scan && (
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 border-y border-rule py-3 text-sm">
             <dt className="text-muted">Status</dt>
@@ -112,32 +121,44 @@ export function ScanReport({ id }: { id: string }) {
         )}
       </div>
 
-      {scan && scan.checks.length === 0 && !FINAL_STATUSES.has(scan.status) && !gaveUp && (
+      {scan && checks.size === 0 && !isFinal && !gaveUp && (
         <p className="mt-6 text-muted">Waiting for the first check to report…</p>
       )}
 
-      {scan?.checks.map((check) => <CheckSection key={check.check} check={check} />)}
+      {Array.from(checks, ([name, check]) => (
+        <CheckSection
+          key={name}
+          name={name}
+          check={check}
+          score={name === "headers" || name === "dns_tls" ? scan?.score?.checks[name] ?? null : undefined}
+        />
+      ))}
     </>
   );
 }
 
-function CheckSection({ check }: { check: CheckResult }) {
-  const headingId = `check-${check.check}`;
-  const groups = check.check === "tech"
-    ? groupTechFindings(check.findings).map(({ category, findings }) => ({ label: category, className: "text-muted", findings }))
-    : groupFindings(check.findings).map(({ severity, findings }) => ({ ...SEVERITY_STYLE[severity], findings }));
+function CheckSection({ name, check, score }: { name: string; check?: CheckResult; score?: number | null }) {
+  const headingId = `check-${name}`;
+  const groups = name === "tech"
+    ? groupTechFindings(check?.findings).map(({ category, findings }) => ({ label: category, className: "text-muted", findings }))
+    : groupFindings(check?.findings).map(({ severity, findings }) => ({ ...SEVERITY_STYLE[severity], findings }));
   return (
     <section aria-labelledby={headingId} className="mt-8 border-t border-ink pt-4">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4">
-        <h2 id={headingId} className="text-xl font-semibold">
-          {CHECK_NAMES[check.check] ?? check.check}
-        </h2>
-        <p className="font-mono text-sm text-muted tabular-nums">
-          {CHECK_STATUS[check.status] ?? check.status} · {check.duration_ms} ms
-        </p>
+        <div className="flex flex-wrap items-baseline gap-x-3">
+          <h2 id={headingId} className="text-xl font-semibold">{CHECK_NAMES[name] ?? name}</h2>
+          {score !== undefined && (
+            <p className="font-mono text-sm font-medium tabular-nums">{score === null ? "Not available" : `${score}/100`}</p>
+          )}
+        </div>
+        {check && (
+          <p className="font-mono text-sm text-muted tabular-nums">
+            {CHECK_STATUS[check.status] ?? check.status} · {check.duration_ms} ms
+          </p>
+        )}
       </div>
-      {check.error && <p className="mt-2 text-critical">{check.error}</p>}
-      {groups.length === 0 && !check.error && <p className="mt-2 text-muted">No findings.</p>}
+      {check?.error && <p className="mt-2 text-critical">{check.error}</p>}
+      {check && groups.length === 0 && !check.error && <p className="mt-2 text-muted">No findings.</p>}
       {groups.map(({ label, className, findings }) => (
         <div key={label} className="mt-4">
           {label && (
