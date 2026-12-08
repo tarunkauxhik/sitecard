@@ -1,0 +1,35 @@
+import { parentPort, workerData } from 'node:worker_threads';
+import lighthouse from 'lighthouse';
+import type { Page } from 'puppeteer-core';
+import { connectBrowser } from './cdp.ts';
+import { mapPerformance, mapScreenshot, siteFailure } from './findings.ts';
+import type { ScanOutcome } from './findings.ts';
+
+export async function auditPage(url: string, page: Page) {
+  return lighthouse(url, { logLevel: 'silent', onlyCategories: ['performance'], formFactor: 'mobile',
+    throttlingMethod: 'simulate', disableFullPageScreenshot: true, maxWaitForFcp: 18_000, maxWaitForLoad: 20_000 },
+  undefined, page);
+}
+
+async function scan(url: string): Promise<ScanOutcome> {
+  const browser = await connectBrowser();
+  try {
+    const context = await browser.createBrowserContext();
+    const { lhr } = (await auditPage(url, await context.newPage())) ?? {};
+    if (!lhr) throw new Error('Lighthouse did not return a report');
+    if (lhr.runtimeError) {
+      return siteFailure(['NO_FCP', 'PAGE_HUNG'].includes(lhr.runtimeError.code) ? 'timeout' : 'failed');
+    }
+    const details = lhr.audits['final-screenshot']?.details;
+    const screenshot = mapScreenshot(details?.type === 'screenshot' ? details.data : undefined);
+    return {
+      perf: { status: 'ok', findings: mapPerformance(lhr) },
+      screenshot: { status: screenshot.id === 'screenshot.unavailable' ? 'failed' : 'ok', findings: [screenshot] },
+    };
+  } finally {
+    // Disconnecting ends the session and the launcher removes its entire profile.
+    await browser.disconnect();
+  }
+}
+
+if (parentPort) parentPort.postMessage(await scan(workerData));

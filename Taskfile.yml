@@ -9,7 +9,7 @@ tasks:
   down:
     desc: Stop local containers (data is kept)
     cmds:
-      - docker compose down
+      - docker compose --profile browser down
 
   ps:
     desc: Show local containers
@@ -26,6 +26,19 @@ tasks:
     desc: Run the fast scan worker
     cmds:
       - go run ./services/worker-fast/cmd/worker-fast
+
+  worker-browser:
+    desc: Start the local browser worker, Chrome and their dependencies
+    cmds:
+      - docker compose --profile browser up -d --build worker-browser
+
+  worker-browser:deps:
+    internal: true
+    dir: services/worker-browser
+    status:
+      - test node_modules/.package-lock.json -nt package-lock.json
+    cmds:
+      - npm ci
 
   aggregator:
     desc: Consume scan results and finish expired scans
@@ -61,13 +74,15 @@ tasks:
       - docker compose exec -T -e 'KAFKA_HEAP_OPTS=-Xms32m -Xmx128m' kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server 127.0.0.1:9092 --topic {{.TOPIC | shellQuote}}
 
   test:
-    desc: Run Go, contract and web tests (same as CI)
+    desc: Run Go, contract, web and browser worker tests (same as CI)
     cmds:
       - go test ./...
       - npm ci --prefix contracts
       - npm test --prefix contracts
       - task: web:deps
       - npm test --prefix web
+      - task: worker-browser:deps
+      - npm test --prefix services/worker-browser
 
   lint:
     desc: Static checks (same as CI)
@@ -75,3 +90,6 @@ tasks:
       - go vet ./...
       - task: web:deps
       - npm run lint --prefix web
+      - task: worker-browser:deps
+      - npm run lint --prefix services/worker-browser
+      - npm run typecheck --prefix services/worker-browser

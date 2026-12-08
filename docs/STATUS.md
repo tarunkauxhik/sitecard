@@ -1,6 +1,6 @@
 # Status
 
-Steps 0 through 2 are complete. Step 3 task 1 adds the browser egress proxy on `feat/egress-proxy`.
+Steps 0 through 2 are complete. Step 3 task 2 adds the local browser worker on `feat/worker-browser`.
 See `PLAN.md` section 11.
 
 The Step 0 API is live at `https://api.viratkohli.tech/healthz` and returns `ok`.
@@ -93,10 +93,14 @@ Done:
 - Step 3 task 1 adds a pinned Smokescreen build and the isolated local `browser` network. The egress
   test checks the proxy's DNS, address and port policies, along with direct network isolation.
   CI builds and runs the test on AMD64 and ARM64.
+- Step 3 task 2 adds the local Node 24 browser worker. `task worker-browser` starts the worker,
+  pinned Chrome, and Smokescreen. A fresh Chrome profile runs one scan at a time behind the proxy.
+  The worker publishes separate `perf` and `screenshot` results to `scan.results` before committing
+  the task. The browser isolation job builds and runs the local profile on both AMD64 and ARM64.
 
 Next:
 
-1. Implement the Step 3 browser worker and attach it to the isolated `browser` network.
+1. Step 3 task 3 wires browser tasks into the API and adds the two browser checks to aggregation.
 2. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
    `PLAYBOOK.md` section 6, VM setup step 9.
 3. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
@@ -142,3 +146,10 @@ Vercel dashboard events still need deployment verification.
 Verification (2026-12-08), `feat/egress-proxy`. `task test` with local Postgres, Kafka, and Redis
 and `task lint` passed in a clean copy after npm hit a Windows file lock in the working tree.
 `deploy/egress_test.sh` passed on Docker Desktop AMD64, and the ARM64 image built with UID 65532.
+
+Verification (2026-12-08), `feat/worker-browser`. Both isolation scripts passed on Docker Desktop.
+A browser task for `https://example.com` produced valid `perf` and `screenshot` results on
+`scan.results`, and the Chrome watchdog closed an idle CDP session and removed its profile.
+The ARM64 image built locally and its Chrome executable reported version `158.0.8127.107`.
+`task test` and `task lint`, including the worker typecheck, passed in a clean copy after a Windows
+file lock prevented npm from reinstalling the web dependencies in the working tree.

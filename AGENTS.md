@@ -26,6 +26,7 @@ Only the bus adapter imports the Kafka client; services use the bus interface.
 ## Rules
 - Plan first: list your steps (max 6 bullets) and wait for OK before editing.
 - Small changes: one task, one branch. Do not touch unrelated files.
+- Never add feature branches to CI triggers.
 - Every outbound call has a timeout (context). Every consumer is idempotent.
 - Every outbound HTTP request or DNS lookup to a user-supplied host must go through internal/netguard.
 - Business logic in internal/<domain>: no HTTP, Redis or SQL types there. Adapters at the edges.

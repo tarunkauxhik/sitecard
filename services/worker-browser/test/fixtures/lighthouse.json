@@ -1,0 +1,35 @@
+{
+  "lighthouseVersion": "13.7.0",
+  "requestedUrl": "https://example.com/",
+  "configSettings": {
+    "formFactor": "mobile",
+    "throttlingMethod": "simulate"
+  },
+  "categories": {
+    "performance": {
+      "score": 1
+    }
+  },
+  "audits": {
+    "largest-contentful-paint": {
+      "score": 1,
+      "displayValue": "1.0 s"
+    },
+    "cumulative-layout-shift": {
+      "score": 1,
+      "displayValue": "0"
+    },
+    "total-blocking-time": {
+      "score": 1,
+      "displayValue": "10 ms"
+    },
+    "first-contentful-paint": {
+      "score": 1,
+      "displayValue": "0.8 s"
+    },
+    "speed-index": {
+      "score": 1,
+      "displayValue": "0.9 s"
+    }
+  }
+}

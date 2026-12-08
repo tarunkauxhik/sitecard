@@ -116,7 +116,7 @@ flowchart LR
   API <--> R[(Redis: cache, limits, pub/sub)]
   API -->|scan.tasks.fast| WF[worker-fast]
   API -->|scan.tasks.browser| WB[worker-browser]
-  WB --> P[egress proxy] --> NET((Internet))
+  WB -->|CDP| C[Chrome] --> P[egress proxy] --> NET((Internet))
   WF -->|scan.results| AG[aggregator]
   WB -->|scan.results| AG
   AG --> PG
@@ -127,8 +127,9 @@ flowchart LR
 | --- | --- | --- | --- |
 | `api` | Go | REST, URL validation, SSRF guard, rate limits, cache, coalescing, creates scan + tasks, SSE | Only public entry; stateless |
 | `worker-fast` | Go | Headers, DNS/TLS, tech-stack checks (3 modules) | Fast and cheap; scale together |
-| `worker-browser` | TS | Lighthouse + screenshots in headless Chromium, via egress proxy | Slow, ~1 GB per browser, own queue |
-| `egress-proxy` | Go (Smokescreen) | Enforces destination policy for browser traffic | Gives Chromium a controlled route to the internet |
+| `worker-browser` | TS | Runs Lighthouse and publishes performance and screenshot findings | Slow, ~1 GB per browser, own queue |
+| `chrome` | Chrome for Testing | Runs each local browser scan behind the egress proxy | Isolates untrusted pages from Kafka and app services |
+| `egress-proxy` | Go (Smokescreen) | Enforces destination policy for browser traffic | Gives Chrome a controlled route to the internet |
 | `aggregator` | Go | Collects results, writes findings, scores, decides completion | One owner of scan state |
 | `ai-reporter` | TS | Findings → validated fix list | Slow external call, own budget/fallback |
 
@@ -146,16 +147,36 @@ directly. It forwards HTTP on port 80 and accepts CONNECT on port 443. It reject
 upstream proxies. The proxy has a 5 s connect timeout, a 30 s idle timeout, a 64-client connection
 limit, and a 48-tunnel limit. Denial logs contain the outcome and status code.
 
-Local Compose starts the proxy on demand with `docker compose up -d --build egress-proxy`. The
-internal `browser` network uses Docker's isolated bridge mode. The proxy is its only persistent
-member until the browser worker is added. The proxy alone joins the separate internet-facing
-`egress` network and publishes no host ports. The app services use the default network.
+`task worker-browser` starts the local Compose `browser` profile. The `browser` network connects
+Chrome to `egress-proxy`, and the proxy alone joins the internet-facing `egress` network. The private
+`cdp` network contains only `worker-browser` and Chrome. The launcher binds its unpublished CDP
+relay to the `cdp` address and forwards a single connection to Chrome's DevTools pipe. The worker
+joins `worker-kafka` for `kafka:29092`, and local host clients use Kafka's existing loopback listener.
+`browser`, `cdp`, and `worker-kafka` are internal, isolated bridges. IP forwarding is disabled on
+the containers that join two networks. The worker and Chrome have no upstream DNS resolver.
+
+The Chrome image pins Chrome for Testing `158.0.8127.107` for AMD64 and ARM64. Chrome sends all
+HTTP and HTTPS, including loopback destinations, through Smokescreen. QUIC, non-proxied WebRTC UDP,
+DNS prefetch, background networking, extensions, sync, and component updates are disabled. Each CDP
+session starts one Chrome process with a fresh tmpfs profile. The launcher closes the pipe, kills
+the process group, and removes the profile on disconnect or after 25 seconds. The worker uses the
+earlier of the task deadline and its own 25-second budget. The image runs as non-root with a read-only
+root filesystem, dropped capabilities, `no-new-privileges`, a 1.2 GB memory limit, and a 256 PID limit.
+Chrome requires `--no-sandbox` under these Docker settings. The container and network isolation
+provide the sandbox for the local worker.
 
 For host-specific deny ranges, set `EGRESS_EXTRA_DENY_FILE` to an absolute path outside the repo.
 Put each IPv4 host address in the file as a `/32` and each IPv6 host address as a `/128`. The file
 must be readable by the container's non-root user and is mounted read-only. Local Compose uses
 the empty [example](../deploy/egress-deny.example) by default. Run `bash deploy/egress_test.sh`
 from Git Bash on Windows or Bash on Linux to build and test the proxy in an isolated Compose project.
+Run `bash deploy/browser_isolation_test.sh` to check Chrome and worker network isolation and verify
+that a local `example.com` task produces both results. CI runs the browser test on AMD64 and ARM64.
+
+The standalone Node 24 worker uses Lighthouse for performance, `puppeteer-core` for CDP access to
+Chrome, `@confluentinc/kafka-javascript` for Kafka acknowledgments and offset commits, and the same
+`@exodus/schemasafe` validator as the contract tests. TypeScript and Node types check the service,
+while ESLint and its TypeScript parser lint it. Unit tests use Node's built-in test runner.
 
 ### Scan lifecycle
 
@@ -312,7 +333,15 @@ and fragment during URL normalization.
 - The outbox relay retries failed batches with exponential backoff up to 30 s and keeps the rows
   pending. It polls every 500 ms when healthy, with a 15 s deadline per transaction, and deletes
   published rows older than 24 h once an hour.
-- Backpressure: worker-browser fetches a task only when its browser is free; consumer lag → "position in line".
+- `worker-browser` handles one task at a time. It publishes separate `perf` and `screenshot` results
+  keyed by scan ID. Lighthouse measures mobile performance with simulated throttling. The screenshot
+  comes from the same navigation and is included only when the JPEG is at most 800 px wide and its
+  data URL fits in 200 KB. Both results must pass the shared result schema.
+- Site load errors publish `failed` or `timeout` results. Browser worker errors use the Go adapter's
+  retry delays. Poison records go straight to `scan.tasks.browser.dlq` with the original key, body,
+  and headers plus an error header. The worker commits only after Kafka acknowledges both results or
+  the DLQ record. It skips already acknowledged results on in-process retries. Kafka can redeliver
+  work after a crash, and the existing `(scan_id, check)` rule deduplicates those results downstream.
 - Circuit breaker on LLM: rule-based fixes for 5 min after repeated failures.
 - Graceful shutdown: finish task, ack, exit.
 - The API stops the relay from starting new batches at shutdown and gives the active batch up to
@@ -327,9 +356,9 @@ and fragment during URL normalization.
 | --- | --- | --- |
 | SSRF via URL (`127.0.0.1`, `169.254.169.254`, decimal IPs, `[::1]`, `[::ffff:127.0.0.1]`) | Resolve host; check IP **at connect time** with a custom dialer; block private, loopback, link-local, CGNAT, metadata (v4+v6); ports 80/443 only | table-driven unit tests |
 | SSRF via redirect / DNS rebinding | same dialer check on every hop; max 5 redirects | fixture redirecting to 127.0.0.1 |
-| SSRF via headless browser (page loads internal URLs) | The internal browser network routes outbound web traffic through Smokescreen, which checks its DNS answers and dials a permitted IP. Disabling WebRTC is part of the browser worker task. | `deploy/egress_test.sh` checks indirect and direct access, including DNS answers pointing to loopback and mixed DNS answers. |
+| SSRF via headless browser (page loads internal URLs) | Chrome sends outbound web traffic through Smokescreen, including loopback requests. Smokescreen checks its DNS answers and dials a permitted IP. Chrome disables non-proxied WebRTC UDP and has no route to app services. | `deploy/browser_isolation_test.sh` tests real Chrome requests and direct network access. `deploy/egress_test.sh` tests loopback and mixed DNS answers. |
 | Reaching other projects on the VM | The proxy blocks bridge gateways and reads deployment-specific addresses from a read-only deny file. The production API binds to `127.0.0.1:8090`. | `deploy/egress_test.sh` checks app network isolation, bridge gateways, and an address added through the mounted file. |
-| Malicious page attacks Chromium | sandbox on, non-root, read-only fs, no secrets in container, fresh context per scan, weekly rebuild | image scan |
+| Malicious page attacks Chrome | The local container and networks provide the sandbox. Chrome runs non-root with a read-only filesystem, no secrets, dropped capabilities, and a fresh profile per scan. | `deploy/browser_isolation_test.sh` checks the network boundary and the private CDP listener. |
 | Resource exhaustion (huge pages, gzip bombs, slow servers) | timeouts, 5 MB body cap after decompression, redirect cap, container limits | fixtures |
 | Stored XSS from scanned data | render all scanned values as text; no `dangerouslySetInnerHTML`; strict CSP | fixture with script in headers |
 | Prompt injection via site strings | only structured fields to the LLM; strings truncated/quoted; grades computed by code; output validated | eval case |
