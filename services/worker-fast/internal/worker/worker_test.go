@@ -1,7 +1,6 @@
 package worker
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,8 +11,10 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,17 +26,22 @@ import (
 const scanID = "0542dee4-6893-46e3-858f-ce12a8375d66"
 
 func TestWorkerPublishesFinalResponse(t *testing.T) {
+	var requests atomic.Int32
 	final := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		if r.Method != http.MethodGet || r.UserAgent() != "SitecardBot/0.1 (+https://viratkohli.tech)" {
 			t.Errorf("unexpected request: %s %q", r.Method, r.UserAgent())
 		}
 		w.Header().Set("Strict-Transport-Security", "max-age=15552000")
 		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Vercel-Id", "edge-request")
+		http.SetCookie(w, &http.Cookie{Name: "laravel_session", Value: "private-value"})
 		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `<script src="/_next/static/app.js"></script>`)
 	}))
 	defer final.Close()
 	start := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Powered-By", "Proxy/0.1")
+		w.Header().Set("Cf-Ray", "redirect-request")
 		http.Redirect(w, r, final.URL, http.StatusMovedPermanently)
 	}))
 	defer start.Close()
@@ -59,10 +65,22 @@ func TestWorkerPublishesFinalResponse(t *testing.T) {
 	}
 	validateResult(t, pub.values["headers"])
 	validateResult(t, pub.values["dns_tls"])
+	validateResult(t, pub.values["tech"])
+	tech := pub.checkResult(t, "tech")
+	if tech.Status != "ok" || len(tech.Findings) != 3 || requests.Load() != 1 {
+		t.Fatalf("tech result = %+v, final GETs = %d", tech, requests.Load())
+	}
+	for _, id := range []string{"tech.vercel", "tech.laravel", "tech.nextjs"} {
+		if !slices.ContainsFunc(tech.Findings, func(f Finding) bool { return f.ID == id }) {
+			t.Errorf("missing %s in %+v", id, tech.Findings)
+		}
+	}
 }
 
 func TestWorkerLimitsBodyReadAndCloses(t *testing.T) {
-	body := &observedBody{Reader: bytes.NewReader(make([]byte, 2<<20))}
+	const marker = `<meta name="generator" content="WordPress 6.7">`
+	const outside = `<script src="https://plausible.io/js/script.js"></script>`
+	body := &observedBody{Reader: io.MultiReader(strings.NewReader(strings.Repeat(" ", (1<<20)-len(marker))), strings.NewReader(marker+outside))}
 	client := &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: body}, nil
 	})}
@@ -74,11 +92,15 @@ func TestWorkerLimitsBodyReadAndCloses(t *testing.T) {
 	if !body.closed || body.read != 1<<20 || pub.result(t).Status != "ok" {
 		t.Fatalf("read %d bytes, body closed: %t", body.read, body.closed)
 	}
+	if tech := pub.checkResult(t, "tech"); len(tech.Findings) != 1 || tech.Findings[0].ID != "tech.wordpress" {
+		t.Fatalf("tech should only match the marker ending at the cutoff: %+v", tech)
+	}
 }
 
 func TestWorkerPublishesServerErrorWithFindings(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Server", "nginx")
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer server.Close()
@@ -90,6 +112,10 @@ func TestWorkerPublishesServerErrorWithFindings(t *testing.T) {
 	result := pub.result(t)
 	if result.Status != "failed" || result.Error != "The website returned HTTP 503." {
 		t.Fatalf("unexpected result: %+v", result)
+	}
+	if tech := pub.checkResult(t, "tech"); tech.Status != result.Status || tech.Error != result.Error ||
+		len(tech.Findings) != 1 || tech.Findings[0].ID != "tech.nginx" {
+		t.Fatalf("unexpected tech result: %+v", tech)
 	}
 	for _, finding := range result.Findings {
 		if finding.ID == "headers.nosniff_present" {
@@ -127,11 +153,16 @@ func TestWorkerPublishesFetchFailures(t *testing.T) {
 			if err := w.Handle(t.Context(), taskMessage(t, tt.url, time.Now().Add(tt.remaining))); err != nil {
 				t.Fatal(err)
 			}
-			result := pub.result(t)
-			if result.Status != tt.status || result.Error != tt.message || result.Findings == nil || len(result.Findings) != 0 {
-				t.Fatalf("unexpected result: %+v", result)
+			for _, check := range []string{"headers", "tech"} {
+				result := pub.checkResult(t, check)
+				if result.Status != tt.status || result.Error != tt.message || result.Findings == nil || len(result.Findings) != 0 {
+					t.Fatalf("unexpected result: %+v", result)
+				}
+				validateResult(t, pub.values[check])
 			}
-			validateResult(t, pub.values["headers"])
+			if result := pub.checkResult(t, "dns_tls"); tt.remaining > 0 && result.Status != "ok" {
+				t.Fatalf("DNS/TLS should report independently: %+v", result)
+			}
 		})
 	}
 }
@@ -161,17 +192,17 @@ func TestWorkerDistinguishesPoisonFromPublishFailure(t *testing.T) {
 	if err := w.Handle(t.Context(), valid); !errors.Is(err, publishErr) || errors.Is(err, bus.ErrPoison) {
 		t.Fatalf("expected retryable publish failure, got %v", err)
 	}
-	if pub.calls != 2 {
-		t.Fatalf("attempted %d publishes after broker failure, want 2", pub.calls)
+	if pub.calls != 3 {
+		t.Fatalf("attempted %d publishes after broker failure, want 3", pub.calls)
 	}
 }
 
-func TestWorkerWaitsForBothPublishAcknowledgments(t *testing.T) {
+func TestWorkerWaitsForAllThreePublishAcknowledgments(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	headersStarted := make(chan struct{})
 	dnsStarted := make(chan struct{})
-	published := make(chan Result, 2)
+	published := make(chan Result, 3)
 	ack := make(chan struct{})
 	pub := publishFunc(func(ctx context.Context, topic, key string, value []byte) error {
 		if topic != "scan.results" || key != scanID {
@@ -182,7 +213,7 @@ func TestWorkerWaitsForBothPublishAcknowledgments(t *testing.T) {
 			return err
 		}
 		published <- result
-		if result.Check == "dns_tls" {
+		if result.Check == "tech" {
 			select {
 			case <-ack:
 			case <-ctx.Done():
@@ -221,20 +252,20 @@ func TestWorkerWaitsForBothPublishAcknowledgments(t *testing.T) {
 		handled <- err
 	}()
 	statuses := make(map[string]string)
-	for range 2 {
+	for range 3 {
 		select {
 		case result := <-published:
 			statuses[result.Check] = result.Status
 		case <-ctx.Done():
-			t.Fatal("did not receive both results")
+			t.Fatal("did not receive all three results")
 		}
 	}
-	if statuses["headers"] != "failed" || statuses["dns_tls"] != "ok" {
+	if statuses["headers"] != "failed" || statuses["dns_tls"] != "ok" || statuses["tech"] != "failed" {
 		t.Fatalf("unexpected check statuses: %v", statuses)
 	}
 	select {
 	case <-commits:
-		t.Fatal("task committed before the DNS/TLS publish was acknowledged")
+		t.Fatal("task committed before the tech publish was acknowledged")
 	default:
 	}
 	close(ack)
@@ -244,7 +275,7 @@ func TestWorkerWaitsForBothPublishAcknowledgments(t *testing.T) {
 			t.Fatalf("handler error = %v, commits = %d; want one commit", err, len(commits))
 		}
 	case <-ctx.Done():
-		t.Fatal("handler did not finish after both acknowledgments")
+		t.Fatal("handler did not finish after all three acknowledgments")
 	}
 }
 
@@ -309,14 +340,19 @@ func (p *testPublisher) Publish(_ context.Context, topic, key string, value []by
 
 func (p *testPublisher) result(t *testing.T) Result {
 	t.Helper()
-	if p.calls != 2 || len(p.values) != 2 {
+	return p.checkResult(t, "headers")
+}
+
+func (p *testPublisher) checkResult(t *testing.T, check string) Result {
+	t.Helper()
+	if p.calls != 3 || len(p.values) != 3 {
 		t.Fatalf("unexpected publish: %d calls with %v", p.calls, p.values)
 	}
 	var result Result
-	if err := json.Unmarshal(p.values["headers"], &result); err != nil {
+	if err := json.Unmarshal(p.values[check], &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Version != 1 || result.ScanID != scanID || result.Check != "headers" {
+	if result.Version != 1 || result.ScanID != scanID || result.Check != check {
 		t.Fatalf("unexpected result: %+v", result)
 	}
 	return result

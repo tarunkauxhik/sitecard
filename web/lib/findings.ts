@@ -14,6 +14,18 @@ export function groupFindings(findings: readonly Finding[] | null | undefined): 
   })).filter((g) => g.findings.length > 0);
 }
 
+export function groupTechFindings(findings: readonly Finding[] | null | undefined) {
+  const groups = new Map<string, Finding[]>();
+  for (const finding of findings ?? []) {
+    const separator = finding.title.indexOf(": ");
+    const category = separator === -1 ? "" : finding.title.slice(0, separator);
+    const group = groups.get(category);
+    if (group) group.push(finding);
+    else groups.set(category, [finding]);
+  }
+  return Array.from(groups, ([category, findings]) => ({ category, findings }));
+}
+
 // evidenceText renders evidence as plain text; React escapes it, so it can never become HTML.
 export function evidenceText(evidence: unknown): string {
   if (evidence === undefined || evidence === null) return "";

@@ -17,7 +17,7 @@ import (
 	"github.com/tarunkauxhik/sitecard/internal/db"
 )
 
-var fastChecks = [...]string{"headers", "dns_tls"}
+var fastChecks = [...]string{"headers", "dns_tls", "tech"}
 
 func Run(ctx context.Context, consumer bus.Consumer, store *db.Store, logger *slog.Logger) error {
 	handle, err := newResultHandler(store.RecordResult)
