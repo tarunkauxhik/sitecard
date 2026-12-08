@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, feat/egress-proxy]
+    branches: [main]
   pull_request:
 
 permissions:
