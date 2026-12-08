@@ -333,6 +333,8 @@ preview deployment.
    so redeploy after changing it, and never put a secret in a `NEXT_PUBLIC_` variable.
 5. Settings → Domains: add `viratkohli.tech` and `www.viratkohli.tech`, then create the DNS
    records Vercel shows in Cloudflare as DNS only (grey cloud).
+6. Enable Web Analytics and Speed Insights in the Vercel project and redeploy. The two Vercel
+   SDKs collect page views and Core Web Vitals from the shared layout on deployed builds.
 
 The api accepts browser calls only from the origins in `ALLOWED_ORIGINS` (`api.env`), so preview
 deployments on `*.vercel.app` load but cannot start scans. Test the scan flow locally or in
