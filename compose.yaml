@@ -10,6 +10,8 @@ services:
     security_opt: ["no-new-privileges:true"]
     cpus: 0.5
     mem_limit: 128m
+    sysctls:
+      net.ipv4.ip_forward: '0'
     networks:
       browser:
       egress:
@@ -21,6 +23,50 @@ services:
         read_only: true
         bind:
           create_host_path: false
+
+  chrome:
+    profiles: [browser]
+    build: ./services/chrome
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1.2g
+    pids_limit: 256
+    shm_size: 128m
+    tmpfs:
+      - /tmp:size=192m,nosuid,nodev
+    dns: [127.0.0.1]
+    sysctls:
+      net.ipv4.ip_forward: '0'
+    networks:
+      browser:
+      cdp:
+        aliases: [chrome-cdp]
+    depends_on:
+      egress-proxy:
+        condition: service_started
+
+  worker-browser:
+    profiles: [browser]
+    build:
+      context: .
+      dockerfile: services/worker-browser/Dockerfile
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    dns: [127.0.0.1]
+    sysctls:
+      net.ipv4.ip_forward: '0'
+    environment:
+      KAFKA_BROKERS: kafka:29092
+    networks: [cdp, worker-kafka]
+    depends_on:
+      chrome:
+        condition: service_started
+      kafka:
+        condition: service_healthy
 
   postgres:
     image: postgres:16-alpine
@@ -56,14 +102,21 @@ services:
       - "127.0.0.1:9092:9092"
     volumes:
       - kafkadata:/var/lib/kafka/data
+    networks:
+      default:
+        gw_priority: 1
+      worker-kafka:
+    sysctls:
+      net.ipv4.ip_forward: '0'
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://127.0.0.1:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:9092
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,BROWSER://0.0.0.0:29092,CONTROLLER://127.0.0.1:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:9092,BROWSER://kafka:29092
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,BROWSER:PLAINTEXT,CONTROLLER:PLAINTEXT
       KAFKA_LOG_DIRS: /var/lib/kafka/data
       KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
@@ -117,6 +170,14 @@ services:
 
 networks:
   browser:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  cdp:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  worker-kafka:
     internal: true
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated

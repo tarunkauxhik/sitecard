@@ -1,0 +1,6 @@
+**
+!services/worker-browser/package.json
+!services/worker-browser/package-lock.json
+!services/worker-browser/src/**
+!contracts/task.schema.json
+!contracts/result.schema.json
