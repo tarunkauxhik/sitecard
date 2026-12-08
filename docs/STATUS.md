@@ -1,6 +1,7 @@
 # Status
 
-Steps 0 and 1 are complete. Step 2 task 6 is implemented on `test/ssrf-table`. See `PLAN.md` section 11.
+Steps 0 through 2 are complete. Step 3 task 1 adds the browser egress proxy on `feat/egress-proxy`.
+See `PLAN.md` section 11.
 
 The Step 0 API is live at `https://api.viratkohli.tech/healthz` and returns `ok`.
 
@@ -89,12 +90,15 @@ Done:
   A check must succeed before its findings can lower or cap the grade. The security model and
   verification steps are in [SECURITY.md](SECURITY.md).
 - The web app includes Vercel Web Analytics for page views and Speed Insights for Core Web Vitals.
+- Step 3 task 1 adds a pinned Smokescreen build and the isolated local `browser` network. The egress
+  test checks the proxy's DNS, address and port policies, along with direct network isolation.
+  CI builds and runs the test on AMD64 and ARM64.
 
 Next:
 
-1. Before merging `feat/live-progress`, confirm the Redis setup and copy `REDIS_URL` from
-   `api.env` into `aggregator.env` using `PLAYBOOK.md` section 6, VM setup step 9.
-2. Review Step 2 task 6, then start Step 3 with the browser worker and its egress proxy.
+1. Implement the Step 3 browser worker and attach it to the isolated `browser` network.
+2. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
+   `PLAYBOOK.md` section 6, VM setup step 9.
 3. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
 
 Open problems:
@@ -134,3 +138,7 @@ because the browser host was unavailable.
 Verification (2026-12-08), `test/ssrf-table`. `task test` with local Postgres, Kafka, and Redis,
 `task lint`, and the web production build passed. All 35 SSRF cases and the Go source scan passed.
 Vercel dashboard events still need deployment verification.
+
+Verification (2026-12-08), `feat/egress-proxy`. `task test` with local Postgres, Kafka, and Redis
+and `task lint` passed in a clean copy after npm hit a Windows file lock in the working tree.
+`deploy/egress_test.sh` passed on Docker Desktop AMD64, and the ARM64 image built with UID 65532.

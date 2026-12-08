@@ -1,0 +1,3 @@
+# Set EGRESS_EXTRA_DENY_FILE to an absolute path outside the repository for a real deployment.
+# Use one CIDR per line, such as /32 for each IPv4 host IP and /128 for each IPv6 host IP.
+# The checked-in example is empty so local development starts without deployment addresses.

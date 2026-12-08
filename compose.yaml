@@ -2,6 +2,26 @@
 name: sitecard
 
 services:
+  egress-proxy:
+    profiles: [browser]
+    build: ./services/egress-proxy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 0.5
+    mem_limit: 128m
+    networks:
+      browser:
+      egress:
+        gw_priority: 1
+    volumes:
+      - type: bind
+        source: ${EGRESS_EXTRA_DENY_FILE:-./deploy/egress-deny.example}
+        target: /etc/smokescreen/extra-deny.txt
+        read_only: true
+        bind:
+          create_host_path: false
+
   postgres:
     image: postgres:16-alpine
     environment:
@@ -94,6 +114,13 @@ services:
       timeout: 8s
       start_period: 90s
       retries: 3
+
+networks:
+  browser:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  egress:
 
 volumes:
   pgdata:
