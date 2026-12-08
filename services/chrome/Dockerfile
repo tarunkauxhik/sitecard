@@ -1,11 +1,18 @@
 FROM node:24-trixie-slim AS download
 ARG TARGETARCH
 ARG CHROME_VERSION=158.0.8127.107
+ARG CHROME_SHA256_AMD64=6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7
+ARG CHROME_SHA256_ARM64=18368baabebfa6cef247752a0c2778f431ed03c3940f64befea8b8fe2cee6d10
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
-    && case "$TARGETARCH" in amd64) platform=linux64 ;; arm64) platform=linux-arm64 ;; *) exit 1 ;; esac \
+    && case "$TARGETARCH" in \
+        amd64) platform=linux64; checksum="$CHROME_SHA256_AMD64" ;; \
+        arm64) platform=linux-arm64; checksum="$CHROME_SHA256_ARM64" ;; \
+        *) exit 1 ;; \
+    esac \
     && curl --fail --silent --show-error --retry 3 --max-time 180 \
         "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/${platform}/chrome-${platform}.zip" \
         --output /tmp/chrome.zip \
+    && printf '%s  %s\n' "$checksum" /tmp/chrome.zip | sha256sum -c - \
     && unzip -q /tmp/chrome.zip -d /tmp && mv "/tmp/chrome-${platform}" /chrome
 
 FROM node:24-trixie-slim

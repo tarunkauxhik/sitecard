@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, feat/worker-browser]
+    branches: [main]
   pull_request:
 
 permissions:
