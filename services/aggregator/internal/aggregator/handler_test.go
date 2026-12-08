@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/tarunkauxhik/sitecard/internal/bus"
 	"github.com/tarunkauxhik/sitecard/internal/db"
+	"github.com/tarunkauxhik/sitecard/internal/progress"
 )
 
 func TestHandleResult(t *testing.T) {
@@ -62,15 +64,15 @@ func TestHandleResult(t *testing.T) {
 				}
 			}
 			calls := 0
-			handle, err := newResultHandler(func(_ context.Context, scanID string, result db.CheckResult, expected []string) error {
+			handle, err := newResultHandler(func(_ context.Context, scanID string, result db.CheckResult, expected []string) (bool, string, error) {
 				calls++
 				if scanID != id || !slices.Equal(expected, []string{"headers", "dns_tls", "tech"}) ||
 					result.Check != "headers" || result.Status != "timeout" || result.DurationMS != 10 ||
 					result.Error != "deadline exceeded" || string(result.Findings) != "[]" {
 					t.Fatalf("unexpected result for %s: %+v; expected checks: %v", scanID, result, expected)
 				}
-				return tt.storeErr
-			})
+				return tt.storeErr == nil, "", tt.storeErr
+			}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -79,6 +81,37 @@ func TestHandleResult(t *testing.T) {
 				t.Fatalf("handler error = %v, calls = %d, want %v and %d", err, calls, tt.wantErr, tt.calls)
 			}
 		})
+	}
+}
+
+func TestRedisFailureDoesNotFailResultHandler(t *testing.T) {
+	const id = "0542dee4-6893-46e3-858f-ce12a8375d66"
+	var logOutput strings.Builder
+	logger := slog.New(slog.NewJSONHandler(&logOutput, nil))
+	var recorded bool
+	notify := progressNotifier(logger, func(ctx context.Context, scanID string, event progress.Event) error {
+		remaining, ok := ctx.Deadline()
+		if !ok || time.Until(remaining) > 200*time.Millisecond {
+			t.Errorf("publish does not have a 200 ms deadline: %v", remaining)
+		}
+		if !recorded || scanID != id || event != (progress.Event{Type: "check", Check: "headers", Status: "ok"}) {
+			t.Errorf("unexpected publish for %s after record=%v: %+v", scanID, recorded, event)
+		}
+		return errors.New("redis unavailable")
+	})
+	handle, err := newResultHandler(func(context.Context, string, db.CheckResult, []string) (bool, string, error) {
+		recorded = true
+		return true, "", nil
+	}, notify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := bus.Message{Value: []byte(`{"version":1,"scan_id":"` + id + `","check":"headers","status":"ok","duration_ms":10,"findings":[]}`)}
+	if err := handle(t.Context(), msg); err != nil {
+		t.Fatalf("Redis failure reached Kafka handler: %v", err)
+	}
+	if !strings.Contains(logOutput.String(), `"level":"WARN"`) || !strings.Contains(logOutput.String(), `"scan_id":"`+id+`"`) {
+		t.Fatalf("publish failure did not log a warning with scan ID: %s", &logOutput)
 	}
 }
 
@@ -103,7 +136,22 @@ func TestFastScanWaitsForAllThreeChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(ctx)
-	handle, err := newResultHandler(store.RecordResult)
+	var events []progress.Event
+	handle, err := newResultHandler(store.RecordResult, func(ctx context.Context, id string, event progress.Event) {
+		stored, err := store.GetScan(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event.Type == "completed" && (stored.Status != event.Status || stored.Score == nil) {
+			t.Fatalf("completion published before committing the report: %+v", stored)
+		}
+		if event.Type == "check" && !slices.ContainsFunc(stored.Checks, func(check db.CheckResult) bool {
+			return check.Check == event.Check && check.Status == event.Status
+		}) {
+			t.Fatalf("check published before committing the result: %+v", stored)
+		}
+		events = append(events, event)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,6 +205,14 @@ func TestFastScanWaitsForAllThreeChecks(t *testing.T) {
 		if (got.Score != nil) != (step.status == "done") {
 			t.Fatalf("after %s, scan status = %s and score = %+v", step.check, step.status, got.Score)
 		}
+	}
+	wantEvents := []progress.Event{
+		{Type: "check", Check: "headers", Status: "ok"},
+		{Type: "check", Check: "dns_tls", Status: "ok"},
+		{Type: "completed", Status: "done"},
+	}
+	if !slices.Equal(events, wantEvents) {
+		t.Fatalf("events = %+v, want %+v", events, wantEvents)
 	}
 }
 

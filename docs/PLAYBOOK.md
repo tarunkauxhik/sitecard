@@ -117,14 +117,18 @@ Set `DATABASE_URL` and `KAFKA_BROKERS` in PowerShell using the values in `.env.e
 `task migrate` before `task api`. The relay starts when both variables are set. Start `task kafka:tail`
 before submitting a scan to watch it reach Kafka. Set `BLOCKED_IPS` to a comma-separated list of
 IP addresses to block in addition to the built-in policy.
-Set `$env:REDIS_URL = 'redis://127.0.0.1:6379/0'` before `task api` to use the local Redis
-instance for rate limits. The local API uses the connection's address by default.
+Set `$env:REDIS_URL = 'redis://127.0.0.1:6379/0'` in the shells that run `task api` and
+`task aggregator` for rate limits and live progress. The local API uses the connection's address
+by default.
 
 To try the web app against the local api, start the api with
 `$env:ALLOWED_ORIGINS = 'http://localhost:3000'` (also run `task worker-fast` and `task aggregator`),
 then run `task web`. The web app calls `http://localhost:8090` unless `NEXT_PUBLIC_API_URL` is set;
 the web Content-Security-Policy (`web/next.config.ts`) allows only that origin and the production api.
 Without `ALLOWED_ORIGINS` the api sends no CORS headers and the browser blocks every call.
+In the browser Network tab, a healthy report uses one `GET /v1/scans/{id}/events` request through
+completion. With local Redis stopped, the same stream gets changes from the API's 5-second
+Postgres check.
 
 To run the Postgres store and relay tests, create the separate database once with
 `docker compose exec -T postgres createdb -U sitecard sitecard_test`. Then, in PowerShell:
@@ -199,7 +203,11 @@ existing `multimodal-rag` site shares nginx with Sitecard.
 6. The API nginx config is `/etc/nginx/sites-available/sitecard-api`. It includes
    `/etc/nginx/snippets/cloudflare-allow.conf`, which allows Cloudflare IP ranges and ends with
    `deny all;`. The API proxy forwards to `127.0.0.1:8090` with
-   `client_max_body_size 16k` and `proxy_read_timeout 30s`. The SSE location is a Step 2 change.
+   `client_max_body_size 16k` and `proxy_read_timeout 30s`. The existing location serves SSE.
+   The API sends `X-Accel-Buffering: no` to turn off response buffering for the stream.
+   The 15-second heartbeat keeps the interval between reads below the 30-second nginx timeout.
+   The API closes each stream after at most 55 seconds. SSE requires no nginx change or reload.
+   See the [nginx proxy module documentation](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_read_timeout).
    Run `sudo nginx -t && sudo systemctl reload nginx` after nginx changes. The VM already has ports
    80 and 443 open for nginx.
 
@@ -280,6 +288,34 @@ ALLOWED_ORIGINS=https://viratkohli.tech,https://www.viratkohli.tech
    ```
 
    Both files must show `-rw------- deploy deploy`. The merge deploy starts Redis with the new release.
+
+9. Before merging `feat/live-progress`, make sure the Redis setup in step 8 is in place. Run this
+   on the VM as `ubuntu` to append the exact `REDIS_URL` from `api.env` to `aggregator.env`.
+   It preserves existing settings and stops on conflicting or duplicate values.
+
+   ```bash
+   sudo -u deploy bash <<'BASH'
+   set -euo pipefail
+   cd /opt/sitecard/env
+   [[ -f api.env && -O api.env && -f aggregator.env && -O aggregator.env ]]
+   mapfile -t api_redis < <(grep '^REDIS_URL=' api.env)
+   mapfile -t aggregator_redis < <(grep '^REDIS_URL=' aggregator.env)
+   if (( ${#api_redis[@]} != 1 )) || [[ ${api_redis[0]} == REDIS_URL= ]]; then
+     printf 'Expected one nonempty REDIS_URL in api.env.\n' >&2
+     exit 1
+   fi
+   if (( ${#aggregator_redis[@]} == 0 )); then
+     printf '\n%s\n' "${api_redis[0]}" >> aggregator.env
+   elif (( ${#aggregator_redis[@]} != 1 )) || [[ ${aggregator_redis[0]} != "${api_redis[0]}" ]]; then
+     printf 'Conflicting or duplicate REDIS_URL in aggregator.env.\n' >&2
+     exit 1
+   fi
+   BASH
+   sudo ls -l /opt/sitecard/env/aggregator.env
+   ```
+
+   The file must show `-rw------- deploy deploy`. Redis and the aggregator already share the
+   internal network. The merge deploy recreates the aggregator with the updated environment.
 
 From the laptop, run `curl.exe -fsS https://api.viratkohli.tech/healthz` to check for `ok`.
 

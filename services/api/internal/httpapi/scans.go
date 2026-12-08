@@ -115,24 +115,44 @@ func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h scanHandler) get(w http.ResponseWriter, r *http.Request) {
+	if scan, ok := h.lookupScan(w, r); ok {
+		writeJSON(w, http.StatusOK, scanJSON(scan))
+	}
+}
+
+func (h scanHandler) lookupScan(w http.ResponseWriter, r *http.Request) (db.Scan, bool) {
 	if h.store == nil {
 		writeScanError(w, http.StatusServiceUnavailable, "not_configured", "Scan storage is not configured.")
-		return
+		return db.Scan{}, false
 	}
 	id := r.PathValue("id")
 	if !scanIDPattern.MatchString(id) {
 		writeScanError(w, http.StatusBadRequest, "invalid_scan_id", "The scan ID must be a UUID.")
-		return
+		return db.Scan{}, false
 	}
 	scan, err := h.store.GetScan(r.Context(), id)
 	if errors.Is(err, db.ErrScanNotFound) {
 		writeScanError(w, http.StatusNotFound, "not_found", "The scan was not found.")
-		return
+		return db.Scan{}, false
 	}
 	if err != nil {
 		h.unavailable(w, "get scan", id, err)
-		return
+		return db.Scan{}, false
 	}
+	return scan, true
+}
+
+type scanResponse struct {
+	ID          string           `json:"scan_id"`
+	URL         string           `json:"url"`
+	Status      string           `json:"status"`
+	RequestedAt time.Time        `json:"requested_at"`
+	CompletedAt *time.Time       `json:"completed_at"`
+	Checks      []db.CheckResult `json:"checks"`
+	Score       *db.Score        `json:"score"`
+}
+
+func scanJSON(scan db.Scan) scanResponse {
 	if scan.CompletedAt != nil {
 		completed := scan.CompletedAt.UTC()
 		scan.CompletedAt = &completed
@@ -140,15 +160,7 @@ func (h scanHandler) get(w http.ResponseWriter, r *http.Request) {
 	if scan.Checks == nil {
 		scan.Checks = []db.CheckResult{}
 	}
-	writeJSON(w, http.StatusOK, struct {
-		ID          string           `json:"scan_id"`
-		URL         string           `json:"url"`
-		Status      string           `json:"status"`
-		RequestedAt time.Time        `json:"requested_at"`
-		CompletedAt *time.Time       `json:"completed_at"`
-		Checks      []db.CheckResult `json:"checks"`
-		Score       *db.Score        `json:"score"`
-	}{scan.ID, scan.URL, scan.Status, scan.RequestedAt.UTC(), scan.CompletedAt, scan.Checks, scan.Score})
+	return scanResponse{scan.ID, scan.URL, scan.Status, scan.RequestedAt.UTC(), scan.CompletedAt, scan.Checks, scan.Score}
 }
 
 func newScanID() string {

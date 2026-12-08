@@ -177,6 +177,9 @@ Key rules:
 - **Completion:** fast scans expect `headers`, `dns_tls`, and `tech`. Once all expected checks arrive, the scan
   is `done` if all succeeded, `partial` if some succeeded, and `failed` if none succeeded.
   `GET /v1/scans/{id}` includes the stored results in `checks`.
+- **Live progress:** the aggregator sends best-effort Redis notifications after commits. The SSE
+  route subscribes before reading its snapshot, sends fresh Postgres state on notifications, and
+  checks Postgres every 5 s. It closes after sending the terminal state or at 55 s.
 - **Coalescing:** `SET inflight:{domain} {scan_id} NX EX 60`; a second caller joins the running scan.
 - **Deadline:** scans have 30 s. Every 5 s, the aggregator takes unlocked queued or running scans
   whose deadline passed more than 2 s ago. It marks them `partial` if any check succeeded or
@@ -354,7 +357,7 @@ on recovery. The API uses go-redis/v9 for authenticated connections and atomic s
 | Poison message blocks a partition | in-process retries, then DLQ + commit |
 | Kafka disk fills up | 24 h retention, disk alert at 80% |
 | Consumer stuck, lag grows | lag alert; restart; check DLQ |
-| SSE arrives all at once | nginx `proxy_buffering off`, `X-Accel-Buffering: no`, heartbeat 15 s |
+| SSE arrives all at once | API sends `X-Accel-Buffering: no` and a heartbeat every 15 s |
 | Scores look official | publish rubric, store `score_version` |
 | AI gives nginx fix for Apache | pass detected server to prompt; evals check it |
 | Bulk scans starve users | separate low-priority stream |

@@ -2,12 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { ApiError, type CheckResult, FINAL_STATUSES, NETWORK_MESSAGE, type Scan, type ScanStatus, getScan } from "@/lib/api";
+import { type CheckResult, FINAL_STATUSES, type Scan, type ScanStatus } from "@/lib/api";
 import { evidenceText, groupFindings, groupTechFindings } from "@/lib/findings";
+import { watchScan } from "@/lib/scan-progress";
 import { SCORED_CHECK_NAMES, ScoreSummary } from "./score-summary";
-
-const POLL_MS = 1000;
-const MAX_POLL_MS = 60_000;
 
 const STATUS_TEXT: Record<ScanStatus, string> = {
   queued: "Queued. Waiting for a worker.",
@@ -43,37 +41,10 @@ export function ScanReport({ id }: { id: string }) {
   const [error, setError] = useState("");
   const [gaveUp, setGaveUp] = useState(false);
 
-  useEffect(() => {
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const started = Date.now();
-
-    async function poll() {
-      try {
-        const next = await getScan(id);
-        if (stopped) return;
-        setScan(next);
-        setError("");
-        if (FINAL_STATUSES.has(next.status)) return;
-      } catch (err) {
-        if (stopped) return;
-        setError(err instanceof ApiError ? err.message : NETWORK_MESSAGE);
-        // A missing or malformed scan ID never starts working, so stop asking.
-        if (err instanceof ApiError && (err.code === "not_found" || err.code === "invalid_scan_id")) return;
-      }
-      if (Date.now() - started >= MAX_POLL_MS) {
-        setGaveUp(true);
-        return;
-      }
-      timer = setTimeout(poll, POLL_MS);
-    }
-
-    poll();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, [id]);
+  useEffect(() => watchScan(id, (next) => {
+    setScan(next);
+    setError("");
+  }, setError, () => setGaveUp(true)), [id]);
 
   const isFinal = scan && FINAL_STATUSES.has(scan.status);
   const checks = new Map<string, CheckResult | undefined>(scan?.checks.map((check) => [check.check, check]));
