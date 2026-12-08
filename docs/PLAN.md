@@ -128,6 +128,7 @@ flowchart LR
 | `api` | Go | REST, URL validation, SSRF guard, rate limits, cache, coalescing, creates scan + tasks, SSE | Only public entry; stateless |
 | `worker-fast` | Go | Headers, DNS/TLS, tech-stack checks (3 modules) | Fast and cheap; scale together |
 | `worker-browser` | TS | Lighthouse + screenshots in headless Chromium, via egress proxy | Slow, ~1 GB per browser, own queue |
+| `egress-proxy` | Go (Smokescreen) | Enforces destination policy for browser traffic | Gives Chromium a controlled route to the internet |
 | `aggregator` | Go | Collects results, writes findings, scores, decides completion | One owner of scan state |
 | `ai-reporter` | TS | Findings → validated fix list | Slow external call, own budget/fallback |
 
@@ -135,6 +136,26 @@ Arrow labels are Kafka topics. Infra: Apache Kafka 4 (single broker, KRaft, no Z
 task/result events; Redis 7 for cache, rate limits, in-flight locks and SSE pub/sub; Postgres 16;
 Smokescreen egress proxy; Grafana Cloud (OpenTelemetry). Services talk to a small bus interface
 (`Publish`, `Consume`), so business logic never imports the Kafka client directly.
+
+### Browser egress
+
+Smokescreen supplies the forwarding and connect-time IP checks. Sitecard builds it from a pinned
+commit for Linux AMD64 and ARM64 and runs it as a non-root user in a distroless image. It resolves
+targets inside the proxy, rejects the request if any answer is blocked, and dials the checked IP
+directly. It forwards HTTP on port 80 and accepts CONNECT on port 443. It rejects client-selected
+upstream proxies. The proxy has a 5 s connect timeout, a 30 s idle timeout, a 64-client connection
+limit, and a 48-tunnel limit. Denial logs contain the outcome and status code.
+
+Local Compose starts the proxy on demand with `docker compose up -d --build egress-proxy`. The
+internal `browser` network uses Docker's isolated bridge mode. The proxy is its only persistent
+member until the browser worker is added. The proxy alone joins the separate internet-facing
+`egress` network and publishes no host ports. The app services use the default network.
+
+For host-specific deny ranges, set `EGRESS_EXTRA_DENY_FILE` to an absolute path outside the repo.
+Put each IPv4 host address in the file as a `/32` and each IPv6 host address as a `/128`. The file
+must be readable by the container's non-root user and is mounted read-only. Local Compose uses
+the empty [example](../deploy/egress-deny.example) by default. Run `bash deploy/egress_test.sh`
+from Git Bash on Windows or Bash on Linux to build and test the proxy in an isolated Compose project.
 
 ### Scan lifecycle
 
@@ -306,8 +327,8 @@ and fragment during URL normalization.
 | --- | --- | --- |
 | SSRF via URL (`127.0.0.1`, `169.254.169.254`, decimal IPs, `[::1]`, `[::ffff:127.0.0.1]`) | Resolve host; check IP **at connect time** with a custom dialer; block private, loopback, link-local, CGNAT, metadata (v4+v6); ports 80/443 only | table-driven unit tests |
 | SSRF via redirect / DNS rebinding | same dialer check on every hop; max 5 redirects | fixture redirecting to 127.0.0.1 |
-| SSRF via headless browser (page loads internal URLs) | Chromium only reaches the internet through the egress proxy; worker-browser is on an `internal: true` network; WebRTC off | badsite page requesting internal URLs |
-| Reaching other projects on the VM | only api publishes a port (127.0.0.1:8090); block the VM's own public IP | port scan from browser container |
+| SSRF via headless browser (page loads internal URLs) | The internal browser network routes outbound web traffic through Smokescreen, which checks its DNS answers and dials a permitted IP. Disabling WebRTC is part of the browser worker task. | `deploy/egress_test.sh` checks indirect and direct access, including DNS answers pointing to loopback and mixed DNS answers. |
+| Reaching other projects on the VM | The proxy blocks bridge gateways and reads deployment-specific addresses from a read-only deny file. The production API binds to `127.0.0.1:8090`. | `deploy/egress_test.sh` checks app network isolation, bridge gateways, and an address added through the mounted file. |
 | Malicious page attacks Chromium | sandbox on, non-root, read-only fs, no secrets in container, fresh context per scan, weekly rebuild | image scan |
 | Resource exhaustion (huge pages, gzip bombs, slow servers) | timeouts, 5 MB body cap after decompression, redirect cap, container limits | fixtures |
 | Stored XSS from scanned data | render all scanned values as text; no `dangerouslySetInnerHTML`; strict CSP | fixture with script in headers |

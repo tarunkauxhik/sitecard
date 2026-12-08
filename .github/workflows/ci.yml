@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/egress-proxy]
   pull_request:
 
 permissions:
@@ -101,6 +101,17 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  egress-proxy:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build proxy and test browser network isolation
+        run: bash deploy/egress_test.sh
 
   image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

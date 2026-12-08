@@ -1,0 +1,61 @@
+--- a/pkg/smokescreen/smokescreen.go
++++ b/pkg/smokescreen/smokescreen.go
+@@ -404,4 +404 @@
+-// selectTargetAddr chooses the best target address from a list of resolved IPs.
+-// It prioritizes addresses that are allowed by ACL rules and not in the temporarily deferred list.
+-// If no preferred addresses are available, it falls back to temporarily deferred addresses.
+-// Returns an error if no valid addresses are found.
++// selectTargetAddr chooses an address only after every DNS answer passes policy.
+@@ -410 +407 @@
+-	var denialReasons []string
++	var preferred *net.TCPAddr
+@@ -412 +408,0 @@
+-	// First pass: look for preferred IPs (allowed and not temporarily deferred)
+@@ -420,15 +416,2 @@
+-		if classification.IsAllowed() {
+-			if len(config.TemporarilyDeferredIPs) > 0 && addrIsTemporarilyDeferred(config.TemporarilyDeferredIPs, targetAddr) {
+-				// IP is allowed but temporarily deferred, save for fallback
+-				config.Log.WithFields(logrus.Fields{
+-					"ip":     targetAddr.IP.String(),
+-					"port":   targetAddr.Port,
+-					"reason": "IP is temporarily deny-listed",
+-				}).Info("Temporarily denying IP, will be used as fallback")
+-				fallbackTargets = append(fallbackTargets, targetAddr)
+-				continue
+-			}
+-			// IP is allowed and preferred, use it immediately
+-			return targetAddr, nil
+-		} else {
+-			denialReasons = append(denialReasons, fmt.Sprintf("%s denied by rule '%s'", ip.String(), classification))
++		if !classification.IsAllowed() {
++			return nil, denyError{fmt.Errorf("%s denied by rule '%s'", ip, classification)}
+@@ -436,6 +419,8 @@
+-	}
+-
+-	// Second pass: if no preferred IPs found, try to use a fallback target
+-	if len(fallbackTargets) > 0 {
+-		if fallbackAddr := selectFallbackAddr(config, fallbackTargets); fallbackAddr != nil {
+-			return fallbackAddr, nil
++		if addrIsTemporarilyDeferred(config.TemporarilyDeferredIPs, targetAddr) {
++			config.Log.WithFields(logrus.Fields{
++				"ip":     targetAddr.IP.String(),
++				"port":   targetAddr.Port,
++				"reason": "IP is temporarily deny-listed",
++			}).Info("Temporarily denying IP, will be used as fallback")
++			fallbackTargets = append(fallbackTargets, targetAddr)
++			continue
+@@ -442,0 +428,3 @@
++		if preferred == nil {
++			preferred = targetAddr
++		}
+@@ -445,3 +433,2 @@
+-	// If no IP passes validation, return denyError with details about denials
+-	if len(denialReasons) > 0 {
+-		return nil, denyError{fmt.Errorf("no valid IP found among resolved addresses - %s", denialReasons[0])}
++	if preferred != nil {
++		return preferred, nil
+@@ -449 +436,3 @@
+-
++	if fallbackAddr := selectFallbackAddr(config, fallbackTargets); fallbackAddr != nil {
++		return fallbackAddr, nil
++	}
