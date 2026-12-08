@@ -73,12 +73,17 @@ Done:
   committing the task offset. The aggregator waits for all three, and the report groups Tech stack
   findings by category.
 
+- Step 2 task 4 is implemented on `feat/scoring`. Migration 00003 adds versioned reports. The
+  aggregator stores one report in the scan completion transaction on both the result and deadline
+  paths. `GET /v1/scans/{id}` includes `score`, with `null` for scans without a report. The web
+  report shows the grade, overall and per-check scores, and the findings that drove the grade.
+
 Next:
 
 1. Before merging `feat/rate-limit`, verify the nginx Cloudflare-only path, install the updated
    `deploy.sh`, create `redis.env`, and add `REDIS_URL` and `TRUST_CF_CONNECTING_IP=true` to `api.env`.
    Follow `PLAYBOOK.md` section 6, VM setup step 8.
-2. Continue Step 2 with scoring v1 per `PLAN.md` section 11.
+2. Continue Step 2 with SSE progress per `PLAN.md` section 11.
 
 Open problems:
 
@@ -100,3 +105,9 @@ each reached `done` with three checks and one fast-task offset advance. Vercel s
 Next.js. WordPress.org showed WordPress with a generator version, nginx, and Google Tag Manager.
 The default local connections timed out. The successful smoke run preferred IPv4 in a temporary
 worker build with netguard validation enabled.
+
+Verification (2026-12-08), `feat/scoring`. `task test` with local Postgres, Kafka, and Redis,
+`task lint`, and the web production build passed. The local API returned A (100/100) for
+`github.com`. The HTTP-only `httpforever.com` scan returned C (100/100 from Security headers),
+with SSL & DNS unavailable and a critical HTTPS finding capping the grade. Both local report
+routes responded. Web tests rendered the grade and explanation, and browser access was unavailable.

@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/tarunkauxhik/sitecard/internal/scoring"
 )
 
 const queryTimeout = 3 * time.Second
@@ -25,6 +27,12 @@ type Scan struct {
 	CompletedAt *time.Time
 	DeadlineAt  time.Time
 	Checks      []CheckResult
+	Score       *Score
+}
+
+type Score struct {
+	scoring.Scores
+	Version int `json:"version"`
 }
 
 type Store struct {
@@ -78,12 +86,14 @@ func (s *Store) GetScan(ctx context.Context, id string) (Scan, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	var scan Scan
-	err := s.pool.QueryRow(ctx, `SELECT id, url, status, requested_at, completed_at,
+	err := s.pool.QueryRow(ctx, `SELECT scans.id, url, status, requested_at, completed_at,
 		COALESCE((SELECT jsonb_agg(jsonb_build_object(
 			'check', "check", 'status', status, 'duration_ms', duration_ms,
 			'error', payload->'error', 'findings', payload->'findings'
-		) ORDER BY "check") FROM findings WHERE scan_id = scans.id), '[]'::jsonb)
-		FROM scans WHERE id = $1::text::uuid`, id).Scan(&scan.ID, &scan.URL, &scan.Status, &scan.RequestedAt, &scan.CompletedAt, &scan.Checks)
+		) ORDER BY "check") FROM findings WHERE scan_id = scans.id), '[]'::jsonb),
+		reports.scores || jsonb_build_object('version', reports.score_version)
+		FROM scans LEFT JOIN reports ON reports.scan_id = scans.id WHERE scans.id = $1::text::uuid`, id).
+		Scan(&scan.ID, &scan.URL, &scan.Status, &scan.RequestedAt, &scan.CompletedAt, &scan.Checks, &scan.Score)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Scan{}, ErrScanNotFound
 	}

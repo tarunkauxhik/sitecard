@@ -122,6 +122,7 @@ func TestFastScanWaitsForAllThreeChecks(t *testing.T) {
 		for _, query := range []string{
 			"DELETE FROM outbox WHERE key = $1",
 			"DELETE FROM findings WHERE scan_id = $1::text::uuid",
+			"DELETE FROM reports WHERE scan_id = $1::text::uuid",
 			"DELETE FROM scans WHERE id = $1::text::uuid",
 		} {
 			if _, err := conn.Exec(ctx, query, scan.ID); err != nil {
@@ -152,6 +153,9 @@ func TestFastScanWaitsForAllThreeChecks(t *testing.T) {
 		}
 		if got.Status != step.status || len(got.Checks) != step.checkCount || (got.CompletedAt != nil) != (step.status == "done") {
 			t.Fatalf("after %s, scan = %+v, want %s with %d checks", step.check, got, step.status, step.checkCount)
+		}
+		if (got.Score != nil) != (step.status == "done") {
+			t.Fatalf("after %s, scan status = %s and score = %+v", step.check, step.status, got.Score)
 		}
 	}
 }
