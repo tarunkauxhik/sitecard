@@ -234,7 +234,7 @@ func createResultTestScan(t *testing.T, ctx context.Context, store *Store, until
 	if err := store.pool.QueryRow(ctx, `SELECT gen_random_uuid()`).Scan(&scan.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateScan(ctx, domain, scan); err != nil {
+	if _, err := store.CreateScan(ctx, domain, scan); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

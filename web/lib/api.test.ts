@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type CheckResult, NETWORK_MESSAGE, type Scan, type ScanStatus, errorMessage, reportChecks, startScan } from "./api";
+import { ApiError, type CheckResult, NETWORK_MESSAGE, type Scan, type ScanStatus, errorMessage, reportChecks, scanReportPath, startScan } from "./api";
 
 const body = (code: string, message: string) => ({ error: { code, message } });
 
@@ -44,9 +44,19 @@ describe("startScan", () => {
     await expect(startScan("github.com")).rejects.toEqual(new ApiError("network", NETWORK_MESSAGE));
   });
 
-  it("returns the scan id", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ scan_id: "abc", status: "queued" }, { status: 202 })));
-    await expect(startScan("github.com")).resolves.toBe("abc");
+  it("uses the standard report URL for coalesced scans", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ scan_id: "abc", status: "queued", coalesced: true }, { status: 202 })));
+    const submission = await startScan("github.com");
+    expect(submission.scan_id).toBe("abc");
+    expect(scanReportPath(submission)).toBe("/scan/abc");
+  });
+
+  it("requests a fresh scan and carries a denied cache hit to the report", async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ scan_id: "abc", status: "done", cached: true, fresh_denied: true }));
+    vi.stubGlobal("fetch", fetch);
+    const submission = await startScan("github.com", true);
+    expect(fetch.mock.calls[0][1].body).toBe(JSON.stringify({ url: "github.com", fresh: true }));
+    expect(scanReportPath(submission)).toBe("/scan/abc?cached=1&fresh_denied=1");
   });
 
   it("throws the api error code and message", async () => {

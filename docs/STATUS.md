@@ -1,7 +1,8 @@
 # Status
 
 Steps 0 through 2 are complete. Step 3 task 4 runs the browser stack in production on
-`feat/browser-prod`, with `BROWSER_SCANS_ENABLED` still off. See `PLAN.md` section 11.
+`feat/browser-prod`, with `BROWSER_SCANS_ENABLED` still off. Step 3 task 5 adds report caching and
+request coalescing on `feat/cache-coalesce`. See `PLAN.md` section 11.
 
 The Step 0 API is live at `https://api.viratkohli.tech/healthz` and returns `ok`.
 
@@ -118,15 +119,20 @@ Done:
   `PLAYBOOK.md` section 6 has the two-stage rollout: stage A brings the containers up and runs the
   check, stage B sets `BROWSER_SCANS_ENABLED=true` and recreates the api.
 
+- Step 3 task 5 adds a 24-hour cache for done and partial reports, with Redis pointers and an
+  indexed Postgres fallback. Migration 00005 stores the normalized URL's SHA-256 and enforces
+  one active scan per URL. Redis speeds up coalescing and limits fresh requests to one per URL
+  every 10 minutes. The aggregator updates the cache and releases in-flight keys after completion.
+  The web report displays the cached completion age and offers “Scan again”.
+
 Next:
 
 1. Run stage A of the browser rollout from `PLAYBOOK.md` section 6 on the VM, then stage B, and
    verify that a real scan shows Performance and the screenshot.
-2. Pick the next Step 3 task from `PLAN.md` section 11 (queue position, report cache, coalescing,
-   Bloom filter, bot-protection detection).
-2. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
+2. Pick the next Step 3 task from `PLAN.md` section 11 (queue position or bot-protection detection).
+3. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
    `PLAYBOOK.md` section 6, VM setup step 9.
-3. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
+4. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
 
 Open problems:
 
@@ -197,3 +203,13 @@ task produced valid `perf` and `screenshot` results. The three production health
 green inside real containers, including the new `/healthcheck` binary in the proxy image.
 `deploy/prod_isolation_check.sh` ran against the local stack: 31 PASS, no FAIL, exit 0, and exit 1
 with one FAIL when the VM public IP was unknown. Nothing was run on the VM.
+
+Verification (2026-12-09), `feat/cache-coalesce`. `task test`, `task lint`, and the web production
+build passed. Two integration runs submitted 50 concurrent POSTs with Redis enabled and then
+disabled. Each run created one scan and one fast-task outbox row. In headless Chrome, 20 tabs sent
+the same URL through the normal web form with distinct test client IPs. All got the same scan ID,
+19 coalesced, and Postgres had one scan row. A repeat POST took 12.3 ms and returned the cached
+partial report. “Scan again” created a new scan and a second request showed the cooldown. Redis
+held the completed scan ID with a 24-hour TTL and had released the in-flight key. The final migration
+was verified in isolated Postgres. The existing local development and test databases still have
+the preliminary version of migration 00005 applied and need reconciliation before use with this branch.

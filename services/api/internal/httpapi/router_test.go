@@ -18,7 +18,7 @@ func TestHealthz(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			NewRouter(nil, nil, nil, nil, nil, false, nil, false).ServeHTTP(rec, httptest.NewRequest(tc.method, "/healthz", nil))
+			NewRouter(nil, nil, nil, nil, nil, false, nil, false, nil).ServeHTTP(rec, httptest.NewRequest(tc.method, "/healthz", nil))
 
 			if rec.Code != tc.want {
 				t.Fatalf("status = %d, want %d", rec.Code, tc.want)

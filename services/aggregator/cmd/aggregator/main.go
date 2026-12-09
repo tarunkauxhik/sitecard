@@ -15,6 +15,7 @@ import (
 	"github.com/tarunkauxhik/sitecard/internal/bus/kafka"
 	"github.com/tarunkauxhik/sitecard/internal/db"
 	"github.com/tarunkauxhik/sitecard/internal/progress"
+	"github.com/tarunkauxhik/sitecard/internal/scancache"
 	"github.com/tarunkauxhik/sitecard/services/aggregator/internal/aggregator"
 )
 
@@ -48,6 +49,11 @@ func run(ctx context.Context, logger *slog.Logger, dsn, brokers, redisURL string
 		return fmt.Errorf("configure scan progress: %w", err)
 	}
 	defer updates.Close()
+	cache, err := scancache.Open(redisURL)
+	if err != nil {
+		return fmt.Errorf("configure scan cache: %w", err)
+	}
+	defer cache.Close()
 	consumer, err := kafka.NewConsumer(brokers)
 	if err != nil {
 		return fmt.Errorf("configure result consumer: %w", err)
@@ -57,7 +63,7 @@ func run(ctx context.Context, logger *slog.Logger, dsn, brokers, redisURL string
 		return err
 	}
 	defer store.Close()
-	return aggregator.Run(ctx, consumer, store, logger, updates.Publish)
+	return aggregator.Run(ctx, consumer, store, logger, updates.Publish, cache)
 }
 
 // The container healthcheck runs "aggregator healthcheck", which checks that the

@@ -7,11 +7,12 @@ import (
 
 	"github.com/tarunkauxhik/sitecard/internal/netguard"
 	"github.com/tarunkauxhik/sitecard/internal/ratelimit"
+	"github.com/tarunkauxhik/sitecard/internal/scancache"
 )
 
 // NewRouter returns the api's HTTP handler with all routes registered.
 // allowedOrigins gets CORS on the scan routes only; nil or empty sends no CORS headers.
-func NewRouter(store ScanStore, guard *netguard.Guard, logger *slog.Logger, allowedOrigins map[string]bool, limits *ratelimit.Limiter, trustCF bool, streams *ScanStreams, browserScansEnabled bool) http.Handler {
+func NewRouter(store ScanStore, guard *netguard.Guard, logger *slog.Logger, allowedOrigins map[string]bool, limits *ratelimit.Limiter, trustCF bool, streams *ScanStreams, browserScansEnabled bool, cache *scancache.Redis) http.Handler {
 	if limits == nil {
 		limits = &ratelimit.Limiter{}
 	}
@@ -21,7 +22,7 @@ func NewRouter(store ScanStore, guard *netguard.Guard, logger *slog.Logger, allo
 	if logger == nil {
 		logger = slog.Default()
 	}
-	scans := scanHandler{store: store, guard: guard, logger: logger}
+	scans := scanHandler{store: store, guard: guard, logger: logger, cache: cache}
 	if browserScansEnabled {
 		scans.allowBrowser = limits.AllowBrowser
 	}

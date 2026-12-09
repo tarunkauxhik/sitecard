@@ -20,6 +20,7 @@ import (
 	"github.com/tarunkauxhik/sitecard/internal/outbox"
 	"github.com/tarunkauxhik/sitecard/internal/progress"
 	"github.com/tarunkauxhik/sitecard/internal/ratelimit"
+	"github.com/tarunkauxhik/sitecard/internal/scancache"
 	"github.com/tarunkauxhik/sitecard/services/api/internal/httpapi"
 )
 
@@ -49,6 +50,12 @@ func main() {
 		os.Exit(1)
 	}
 	defer updates.Close()
+	cache, err := scancache.Open(os.Getenv("REDIS_URL"))
+	if err != nil {
+		logger.Error("configure scan cache", "err", err)
+		os.Exit(1)
+	}
+	defer cache.Close()
 	trustCF := os.Getenv("TRUST_CF_CONNECTING_IP") == "true"
 	browserScansEnabled := os.Getenv("BROWSER_SCANS_ENABLED") == "true"
 	allowedOrigins := httpapi.ParseAllowedOrigins(os.Getenv("ALLOWED_ORIGINS"))
@@ -77,7 +84,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           httpapi.NewRouter(scanStore, guard, logger, allowedOrigins, limits, trustCF, httpapi.NewScanStreams(updates.Subscribe, ctx.Done()), browserScansEnabled),
+		Handler:           httpapi.NewRouter(scanStore, guard, logger, allowedOrigins, limits, trustCF, httpapi.NewScanStreams(updates.Subscribe, ctx.Done()), browserScansEnabled, cache),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,

@@ -16,13 +16,14 @@ import (
 	"github.com/tarunkauxhik/sitecard/internal/bus"
 	"github.com/tarunkauxhik/sitecard/internal/db"
 	"github.com/tarunkauxhik/sitecard/internal/progress"
+	"github.com/tarunkauxhik/sitecard/internal/scancache"
 )
 
 type publishProgress func(context.Context, string, progress.Event) error
 type notifyProgress func(context.Context, string, progress.Event)
 
-func Run(ctx context.Context, consumer bus.Consumer, store *db.Store, logger *slog.Logger, publish publishProgress) error {
-	notify := progressNotifier(logger, publish)
+func Run(ctx context.Context, consumer bus.Consumer, store *db.Store, logger *slog.Logger, publish publishProgress, cache *scancache.Redis) error {
+	notify := scanNotifier(store, logger, publish, cache)
 	handle, err := newResultHandler(store.RecordResult, notify)
 	if err != nil {
 		return fmt.Errorf("configure result handler: %w", err)
@@ -53,6 +54,21 @@ func Run(ctx context.Context, consumer bus.Consumer, store *db.Store, logger *sl
 	stop()
 	<-sweeperDone
 	return err
+}
+
+func scanNotifier(store *db.Store, logger *slog.Logger, publish publishProgress, cache *scancache.Redis) notifyProgress {
+	notify := progressNotifier(logger, publish)
+	return func(ctx context.Context, id string, event progress.Event) {
+		if event.Type == "completed" && cache.Enabled() {
+			scan, err := store.GetScanSummary(ctx, id)
+			if err != nil {
+				logger.WarnContext(ctx, "read scan for cache failed", "scan_id", id, "err", err)
+			} else if err := cache.Complete(ctx, scancache.KeyForURL(scan.URL), id, event.Status); err != nil {
+				logger.WarnContext(ctx, "update completed scan cache failed", "scan_id", id)
+			}
+		}
+		notify(ctx, id, event)
+	}
 }
 
 func progressNotifier(logger *slog.Logger, publish publishProgress) notifyProgress {

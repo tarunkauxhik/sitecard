@@ -77,13 +77,17 @@ func TestStorePostgres(t *testing.T) {
 
 	// The apostrophe must round-trip as data through the SQL parameters.
 	scan := Scan{ID: firstID, URL: "https://" + domain + "/reader's-guide", Status: "queued", RequestedAt: requested, DeadlineAt: requested.Add(30 * time.Second)}
-	if err := store.CreateScan(ctx, domain, scan); err != nil {
+	if _, err := store.CreateScan(ctx, domain, scan); err != nil {
 		t.Fatal(err)
 	}
 	second := scan
 	second.ID = secondID
 	second.ExpectedChecks = []string{"headers", "dns_tls", "tech", "perf", "screenshot"}
-	if err := store.CreateScan(ctx, domain, second); err != nil {
+	if active, err := store.CreateScan(ctx, domain, second); err != nil || active.ID != firstID {
+		t.Fatalf("conflict returned %+v, %v; want active scan %s", active, err, firstID)
+	}
+	second.URL += "/browser"
+	if _, err := store.CreateScan(ctx, domain, second); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.GetScan(ctx, scan.ID)
@@ -151,7 +155,7 @@ func TestStorePostgres(t *testing.T) {
 	failed.ExpectedChecks = second.ExpectedChecks
 	failed.ID = rollbackID
 	failed.URL = "https://" + rollbackDomain
-	err = store.CreateScan(ctx, rollbackDomain, failed)
+	_, err = store.CreateScan(ctx, rollbackDomain, failed)
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "insert outbox") {
 		t.Fatalf("outbox insert error = %v, want a timeout", err)
 	}

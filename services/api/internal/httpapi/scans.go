@@ -17,6 +17,7 @@ import (
 
 	"github.com/tarunkauxhik/sitecard/internal/db"
 	"github.com/tarunkauxhik/sitecard/internal/netguard"
+	"github.com/tarunkauxhik/sitecard/internal/scancache"
 )
 
 const (
@@ -27,8 +28,10 @@ const (
 var scanIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type ScanStore interface {
-	CreateScan(context.Context, string, db.Scan) error
+	CreateScan(context.Context, string, db.Scan) (db.Scan, error)
 	GetScan(context.Context, string) (db.Scan, error)
+	GetScanSummary(context.Context, string) (db.Scan, error)
+	FindCachedScan(context.Context, string) (db.Scan, error)
 }
 
 type scanHandler struct {
@@ -36,6 +39,7 @@ type scanHandler struct {
 	guard        *netguard.Guard
 	logger       *slog.Logger
 	allowBrowser func(context.Context) bool
+	cache        *scancache.Redis
 }
 
 func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
@@ -76,9 +80,15 @@ func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rawURL string
-	if value, found := fields["url"]; len(fields) > 0 && (len(fields) != 1 || !found || json.Unmarshal(value, &rawURL) != nil) {
-		writeScanError(w, http.StatusBadRequest, "invalid_json", "Send a JSON object with a url field.")
-		return
+	var fresh *bool
+	for name, value := range fields {
+		switch {
+		case name == "url" && json.Unmarshal(value, &rawURL) == nil:
+		case name == "fresh" && json.Unmarshal(value, &fresh) == nil && fresh != nil:
+		default:
+			writeScanError(w, http.StatusBadRequest, "invalid_json", "Send a JSON object with a url field and optional boolean fresh field.")
+			return
+		}
 	}
 	canonical, err := netguard.NormalizeURL(rawURL)
 	if err != nil {
@@ -96,10 +106,47 @@ func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	keys := scancache.KeyForURL(canonical)
+	useRedis := h.cache.Enabled()
+	var freshAllowed, freshDenied bool
+	if fresh != nil && *fresh {
+		if useRedis {
+			allowed, err := h.cache.AllowFresh(ctx, keys)
+			useRedis = err == nil
+			freshAllowed = useRedis && allowed
+		}
+		freshDenied = !freshAllowed
+	}
+	if !freshAllowed {
+		cached, redisOK, err := h.findCachedScan(ctx, canonical, keys, useRedis)
+		if err != nil {
+			h.unavailable(w, "find cached scan", "", err)
+			return
+		}
+		if cached.ID != "" {
+			writeSubmission(w, http.StatusOK, cached, scanSubmission{Cached: true, FreshDenied: freshDenied})
+			return
+		}
+		useRedis = redisOK
+	}
+
+	id := newScanID()
+	var ownsKey bool
+	if useRedis {
+		won, other, err := h.cache.Claim(ctx, keys, id)
+		ownsKey = err == nil && won
+		if err == nil && scanIDPattern.MatchString(other) {
+			if active := h.waitForInflight(ctx, canonical, other); active.ID != "" {
+				writeSubmission(w, http.StatusAccepted, active, scanSubmission{Coalesced: true, FreshDenied: freshDenied})
+				return
+			}
+		}
+	}
+
 	browser := h.allowBrowser != nil && h.allowBrowser(ctx)
 	requested := time.Now().UTC().Truncate(time.Microsecond)
 	scan := db.Scan{
-		ID:             newScanID(),
+		ID:             id,
 		URL:            canonical,
 		Status:         "queued",
 		RequestedAt:    requested,
@@ -107,20 +154,87 @@ func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
 		ExpectedChecks: db.ScanChecks(browser),
 		BrowserSkipped: h.allowBrowser != nil && !browser,
 	}
-	if err := h.store.CreateScan(ctx, host, scan); err != nil {
-		h.unavailable(w, "create scan", scan.ID, err)
+	accepted, err := h.store.CreateScan(ctx, host, scan)
+	if ownsKey && (err != nil || accepted.ID != id) {
+		// A cancelled request still needs to release its claim.
+		if err := h.cache.Release(context.WithoutCancel(ctx), keys, id); err != nil {
+			h.logger.WarnContext(ctx, "release in-flight scan failed", "scan_id", id)
+		}
+	}
+	if err != nil {
+		h.unavailable(w, "create scan", id, err)
 		return
 	}
-	w.Header().Set("Location", "/v1/scans/"+scan.ID)
-	writeJSON(w, http.StatusAccepted, struct {
-		ID             string `json:"scan_id"`
-		Status         string `json:"status"`
-		BrowserSkipped bool   `json:"browser_skipped,omitempty"`
-	}{scan.ID, scan.Status, scan.BrowserSkipped})
+	writeSubmission(w, http.StatusAccepted, accepted, scanSubmission{Coalesced: accepted.ID != id, FreshDenied: freshDenied})
+}
+
+func (h scanHandler) findCachedScan(ctx context.Context, canonical string, keys scancache.Keys, useRedis bool) (db.Scan, bool, error) {
+	if useRedis {
+		id, err := h.cache.Cached(ctx, keys)
+		useRedis = err == nil
+		if useRedis && scanIDPattern.MatchString(id) {
+			scan, err := h.store.GetScanSummary(ctx, id)
+			if err != nil && !errors.Is(err, db.ErrScanNotFound) {
+				return db.Scan{}, useRedis, err
+			}
+			if scan.URL == canonical && (scan.Status == "done" || scan.Status == "partial") &&
+				scan.CompletedAt != nil && time.Since(*scan.CompletedAt) < scancache.ReportTTL {
+				return scan, useRedis, nil
+			}
+		}
+	}
+	scan, err := h.store.FindCachedScan(ctx, canonical)
+	if errors.Is(err, db.ErrScanNotFound) {
+		err = nil
+	}
+	return scan, useRedis, err
+}
+
+func (h scanHandler) waitForInflight(ctx context.Context, canonical, id string) db.Scan {
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		scan, err := h.store.GetScanSummary(ctx, id)
+		if err == nil && scan.URL == canonical && (scan.Status == "queued" || scan.Status == "running") {
+			return scan
+		}
+		if !errors.Is(err, db.ErrScanNotFound) {
+			return db.Scan{}
+		}
+		select {
+		case <-ctx.Done():
+			return db.Scan{}
+		case <-ticker.C:
+		}
+	}
+}
+
+type scanSubmission struct {
+	ID             string `json:"scan_id"`
+	Status         string `json:"status"`
+	BrowserSkipped bool   `json:"browser_skipped,omitempty"`
+	Cached         bool   `json:"cached,omitempty"`
+	Coalesced      bool   `json:"coalesced,omitempty"`
+	FreshDenied    bool   `json:"fresh_denied,omitempty"`
+}
+
+func writeSubmission(w http.ResponseWriter, code int, scan db.Scan, result scanSubmission) {
+	result.ID, result.Status, result.BrowserSkipped = scan.ID, scan.Status, scan.BrowserSkipped
+	if code == http.StatusAccepted {
+		w.Header().Set("Location", "/v1/scans/"+scan.ID)
+	}
+	writeJSON(w, code, result)
 }
 
 func (h scanHandler) get(w http.ResponseWriter, r *http.Request) {
 	if scan, ok := h.lookupScan(w, r); ok {
+		if scan.Status == "queued" || scan.Status == "running" {
+			w.Header().Set("Cache-Control", "no-store")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=60")
+		}
 		writeJSON(w, http.StatusOK, scanJSON(scan))
 	}
 }
