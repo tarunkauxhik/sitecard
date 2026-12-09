@@ -4,6 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1
 project="sitecard-egress-test-$$"
+build=--build
+if [[ ${1:-} == --prebuilt ]]; then
+  # Compose uses the project and service names for images without an explicit tag.
+  project=sitecard-ci
+  docker image inspect "$project-egress-proxy" >/dev/null
+  build=--no-build
+fi
 scratch=$(mktemp -d)
 compose_scratch=$scratch
 if command -v cygpath >/dev/null; then
@@ -35,7 +42,7 @@ services:
       - mixed.egress.test=127.0.0.1
 YAML
 
-"${compose[@]}" up -d --build egress-proxy
+"${compose[@]}" up -d "$build" egress-proxy
 proxy_id=$("${compose[@]}" ps -q egress-proxy)
 if [[ -z "$proxy_id" || $(docker port "$proxy_id") != "" ]]; then
   echo "The proxy must run without published ports" >&2
