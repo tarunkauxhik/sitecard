@@ -169,6 +169,9 @@ Done:
   plain text. The reporter extracts a JSON object from surrounding text, shortens overlong prose,
   and makes one repair request for invalid JSON or schema within the original deadline. Eval and
   logs count repair requests and output modes.
+  On `fix/ai-fewer-fixes`, the prompt and model schema cap answers at five fixes, critical first.
+  The model hit the 900-token cap on the largest real fixture and timed out on another. The
+  token limit stays at 900. Template fills can bring the final report to eight fixes.
 
 - CI speedup is implemented on `ci/speed`. PRs run checks for changed areas and `ci-ok` gates
   the result. Main pushes run the full suite. Buildx uses a GHCR cache and the two isolation
@@ -313,3 +316,8 @@ eval then returned 21 `ok`, three `invalid_json`, and one `schema`. Valid JSON a
 Verification (2026-12-09), structured-output follow-up on `fix/ai-quality`. `task lint`, web
 typechecking, and `task test` with local Postgres, Kafka and Redis passed. All 77 reporter tests
 ran. The mock eval passed 25 of 25 fixtures. The real eval for this revision is pending.
+
+Verification (2026-12-09), `fix/ai-fewer-fixes`. `task lint`, including reporter typechecking,
+and `task test` with local Postgres, Kafka and Redis passed. All 77 reporter tests ran. The mock
+eval passed 25 of 25 fixtures with 96% model coverage and 100% total coverage. The largest
+fixture used five model fixes and three template fills. Rerun the real eval with `--check`.

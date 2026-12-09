@@ -510,15 +510,17 @@ ADRs live in `docs/adr/`. Planned:
   and progress notifications. It reuses the browser worker's Kafka client and Node test runner.
 - The versioned prompt uses a delimited JSON block with titles and evidence limited to 200 characters
   each. It instructs the model to ignore instructions within the data. Raw HTML and screenshot
-  contents are excluded.
+  contents are excluded. The prompt and model response schema allow at most five fixes. The model
+  chooses the most important findings, critical first.
 - If direct JSON parsing fails, the reporter extracts the first balanced JSON object. Zod validates
   the report in every response mode. The reporter shortens overlong prose with an ellipsis at the
   previous word boundary when available. The limits are 200 characters for `summary` and `why`,
   160 for `title`, and 300 for `how`. Each proposed fix also requires `finding_id` and `effort`
   (`low`, `medium`, or `high`). The reporter drops invalid fixes and fixes for unknown or passing
-  findings. It adds a fix marked `source: "template"` for each uncovered critical or warning finding. It keeps up to
-  eight fixes, with critical first, then warnings and informational fixes. The report source is
-  `llm` when a model fix survives. Stored text is plain text. Links must use HTTPS and point to
+  findings. It adds a fix marked `source: "template"` for each uncovered critical or warning
+  finding. The final report keeps up to eight fixes, with critical first, then warnings and
+  informational fixes. The report source is `llm` when a model fix survives. Stored text is plain
+  text. Links must use HTTPS and point to
   `developer.mozilla.org`, `web.dev`, `owasp.org` or `letsencrypt.org`.
 - The service supports any OpenAI-compatible chat completions endpoint. Set `LLM_BASE_URL`,
   `LLM_MODEL` and `LLM_API_KEY`. It requests strict `json_schema` output using the generated Zod

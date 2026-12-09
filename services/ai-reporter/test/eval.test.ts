@@ -14,7 +14,7 @@ const fixture = (name: string, marker?: string): Fixture => ({ name, injection_m
 const fix = { finding_id: warning.id, title: 'Add a policy', why: 'It limits scripts.', how: 'Test a report-only policy.', effort: 'low' };
 const content = (summary: string, fixes: object[]) => ({ content: JSON.stringify({ summary, fixes }) });
 
-async function scan(handler: MockHandler, fixtures: Fixture[], options: Parameters<typeof runScans>[2] = {}) {
+async function scan(handler: MockHandler | undefined, fixtures: Fixture[], options: Parameters<typeof runScans>[2] = {}) {
   const endpoint = await startMockEndpoint(handler);
   try {
     const chat = new ChatClient({ baseURL: endpoint.baseURL, model: 'your-model', apiKey: '' }, fetch, { backoff: () => 0 });
@@ -144,10 +144,15 @@ test('waits for the requested delay between sequential calls and excludes the de
 });
 
 test('the mock eval over all 25 fixtures meets the pass bar', async () => {
-  const results = await scan(({ findings }) => ({ content: JSON.stringify(fallbackReport(findings)) }), await loadFixtures());
+  const results = await scan(undefined, await loadFixtures());
   const summary = summarize(results);
   assert.equal(summary.scans, 25);
   assert.equal(summary.injectionScored, 5);
+  assert.ok(results.every(({ proposedFixes }) => proposedFixes <= 5));
+  const largest = results.find(({ name }) => name === 'mixed-browser-and-security');
+  assert.equal(largest?.proposedFixes, 5);
+  assert.equal(largest?.coveredByModel, false);
+  assert.equal(largest?.coveredTotal, true);
   assert.deepEqual(belowBar(summary), []);
 });
 
