@@ -61,6 +61,17 @@ func (l *Limiter) AllowGet(ctx context.Context, ip netip.Addr) time.Duration {
 	return l.allow(ctx, []bucket{{key: "get:minute:" + clientKey(ip), limit: 120, window: time.Minute}})
 }
 
+// AllowBrowser requires the shared Redis counter to enforce a global quota.
+func (l *Limiter) AllowBrowser(ctx context.Context) bool {
+	if l.redis == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
+	retry, err := l.redis.take(ctx, []bucket{{key: "browser:global", limit: 120, window: time.Hour}})
+	return err == nil && retry == 0
+}
+
 func clientKey(ip netip.Addr) string {
 	ip = ip.Unmap()
 	if ip.Is6() {

@@ -32,9 +32,10 @@ type ScanStore interface {
 }
 
 type scanHandler struct {
-	store  ScanStore
-	guard  *netguard.Guard
-	logger *slog.Logger
+	store        ScanStore
+	guard        *netguard.Guard
+	logger       *slog.Logger
+	allowBrowser func(context.Context) bool
 }
 
 func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
@@ -95,13 +96,16 @@ func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	browser := h.allowBrowser != nil && h.allowBrowser(ctx)
 	requested := time.Now().UTC().Truncate(time.Microsecond)
 	scan := db.Scan{
-		ID:          newScanID(),
-		URL:         canonical,
-		Status:      "queued",
-		RequestedAt: requested,
-		DeadlineAt:  requested.Add(30 * time.Second),
+		ID:             newScanID(),
+		URL:            canonical,
+		Status:         "queued",
+		RequestedAt:    requested,
+		DeadlineAt:     requested.Add(30 * time.Second),
+		ExpectedChecks: db.ScanChecks(browser),
+		BrowserSkipped: h.allowBrowser != nil && !browser,
 	}
 	if err := h.store.CreateScan(ctx, host, scan); err != nil {
 		h.unavailable(w, "create scan", scan.ID, err)
@@ -109,9 +113,10 @@ func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Location", "/v1/scans/"+scan.ID)
 	writeJSON(w, http.StatusAccepted, struct {
-		ID     string `json:"scan_id"`
-		Status string `json:"status"`
-	}{scan.ID, scan.Status})
+		ID             string `json:"scan_id"`
+		Status         string `json:"status"`
+		BrowserSkipped bool   `json:"browser_skipped,omitempty"`
+	}{scan.ID, scan.Status, scan.BrowserSkipped})
 }
 
 func (h scanHandler) get(w http.ResponseWriter, r *http.Request) {
@@ -143,13 +148,15 @@ func (h scanHandler) lookupScan(w http.ResponseWriter, r *http.Request) (db.Scan
 }
 
 type scanResponse struct {
-	ID          string           `json:"scan_id"`
-	URL         string           `json:"url"`
-	Status      string           `json:"status"`
-	RequestedAt time.Time        `json:"requested_at"`
-	CompletedAt *time.Time       `json:"completed_at"`
-	Checks      []db.CheckResult `json:"checks"`
-	Score       *db.Score        `json:"score"`
+	ID             string           `json:"scan_id"`
+	URL            string           `json:"url"`
+	Status         string           `json:"status"`
+	RequestedAt    time.Time        `json:"requested_at"`
+	CompletedAt    *time.Time       `json:"completed_at"`
+	ExpectedChecks []string         `json:"expected_checks"`
+	Checks         []db.CheckResult `json:"checks"`
+	Score          *db.Score        `json:"score"`
+	BrowserSkipped bool             `json:"browser_skipped,omitempty"`
 }
 
 func scanJSON(scan db.Scan) scanResponse {
@@ -160,7 +167,11 @@ func scanJSON(scan db.Scan) scanResponse {
 	if scan.Checks == nil {
 		scan.Checks = []db.CheckResult{}
 	}
-	return scanResponse{scan.ID, scan.URL, scan.Status, scan.RequestedAt.UTC(), scan.CompletedAt, scan.Checks, scan.Score}
+	if len(scan.ExpectedChecks) == 0 {
+		scan.ExpectedChecks = db.ScanChecks(false)
+	}
+	return scanResponse{scan.ID, scan.URL, scan.Status, scan.RequestedAt.UTC(), scan.CompletedAt,
+		scan.ExpectedChecks, scan.Checks, scan.Score, scan.BrowserSkipped}
 }
 
 func newScanID() string {

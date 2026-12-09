@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { type CheckResult, FINAL_STATUSES, type Scan, type ScanStatus } from "@/lib/api";
+import { type CheckResult, FINAL_STATUSES, reportChecks, type Scan, type ScanStatus } from "@/lib/api";
 import { evidenceText, groupFindings, groupTechFindings } from "@/lib/findings";
 import { watchScan } from "@/lib/scan-progress";
+import { BrowserSkipped, ScreenshotSection } from "./browser-checks";
 import { SCORED_CHECK_NAMES, ScoreSummary } from "./score-summary";
 
 const STATUS_TEXT: Record<ScanStatus, string> = {
@@ -18,7 +19,6 @@ const STATUS_TEXT: Record<ScanStatus, string> = {
 const CHECK_NAMES: Record<string, string> = {
   ...SCORED_CHECK_NAMES,
   tech: "Tech stack",
-  perf: "Performance",
   screenshot: "Screenshot",
 };
 
@@ -47,12 +47,7 @@ export function ScanReport({ id }: { id: string }) {
   }, setError, () => setGaveUp(true)), [id]);
 
   const isFinal = scan && FINAL_STATUSES.has(scan.status);
-  const checks = new Map<string, CheckResult | undefined>(scan?.checks.map((check) => [check.check, check]));
-  if (isFinal) {
-    for (const name of Object.keys(SCORED_CHECK_NAMES)) {
-      if (!checks.has(name)) checks.set(name, undefined);
-    }
-  }
+  const checks = reportChecks(scan);
 
   return (
     <>
@@ -86,6 +81,7 @@ export function ScanReport({ id }: { id: string }) {
           </dl>
         )}
         {!scan && !error && <p className="text-muted">Loading scan…</p>}
+        <BrowserSkipped skipped={scan?.browser_skipped} />
         {error && <p className="text-critical">{error}</p>}
         {gaveUp && (
           <p>Still not finished after 60 seconds, so this page stopped checking. Reload to check again.</p>
@@ -96,37 +92,47 @@ export function ScanReport({ id }: { id: string }) {
         <p className="mt-6 text-muted">Waiting for the first check to report…</p>
       )}
 
-      {Array.from(checks, ([name, check]) => (
+      {Array.from(checks, ([name, check]) => name === "screenshot" && check?.status === "ok" && scan ? (
+        <ScreenshotSection key={name} check={check} url={scan.url} />
+      ) : (
         <CheckSection
           key={name}
           name={name}
           check={check}
-          score={name === "headers" || name === "dns_tls" ? scan?.score?.checks[name] ?? null : undefined}
+          score={name === "perf" ? scan?.score?.checks.perf ?? observedPerformance(check)
+            : name === "headers" || name === "dns_tls" ? scan?.score?.checks[name] ?? null : undefined}
         />
       ))}
     </>
   );
 }
 
+function observedPerformance(check?: CheckResult): number | null {
+  if (check?.status !== "ok") return null;
+  const evidence = check.findings?.find(({ id }) => id === "perf.score")?.evidence;
+  const match = typeof evidence === "string" ? /^(100|[1-9]?[0-9])\/100(?![\s\S])/.exec(evidence) : null;
+  return match ? Number(match[1]) : null;
+}
+
 function CheckSection({ name, check, score }: { name: string; check?: CheckResult; score?: number | null }) {
   const headingId = `check-${name}`;
   const groups = name === "tech"
     ? groupTechFindings(check?.findings).map(({ category, findings }) => ({ label: category, className: "text-muted", findings }))
-    : groupFindings(check?.findings).map(({ severity, findings }) => ({ ...SEVERITY_STYLE[severity], findings }));
+    // The score and the image have their own UI, so they are not listed as findings.
+    : groupFindings(check?.findings?.filter(({ id }) => id !== "perf.score" && id !== "screenshot.jpeg"))
+      .map(({ severity, findings }) => ({ ...SEVERITY_STYLE[severity], findings }));
   return (
     <section aria-labelledby={headingId} className="mt-8 border-t border-ink pt-4">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4">
         <div className="flex flex-wrap items-baseline gap-x-3">
           <h2 id={headingId} className="text-xl font-semibold">{CHECK_NAMES[name] ?? name}</h2>
-          {score !== undefined && (
+          {check && score !== undefined && (
             <p className="font-mono text-sm font-medium tabular-nums">{score === null ? "Not available" : `${score}/100`}</p>
           )}
         </div>
-        {check && (
-          <p className="font-mono text-sm text-muted tabular-nums">
-            {CHECK_STATUS[check.status] ?? check.status} · {check.duration_ms} ms
-          </p>
-        )}
+        <p className="font-mono text-sm text-muted tabular-nums">
+          {check ? `${CHECK_STATUS[check.status] ?? check.status} · ${check.duration_ms} ms` : "Not available"}
+        </p>
       </div>
       {check?.error && <p className="mt-2 text-critical">{check.error}</p>}
       {check && groups.length === 0 && !check.error && <p className="mt-2 text-muted">No findings.</p>}

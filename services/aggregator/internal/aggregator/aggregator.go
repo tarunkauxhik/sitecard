@@ -18,8 +18,6 @@ import (
 	"github.com/tarunkauxhik/sitecard/internal/progress"
 )
 
-var fastChecks = [...]string{"headers", "dns_tls", "tech"}
-
 type publishProgress func(context.Context, string, progress.Event) error
 type notifyProgress func(context.Context, string, progress.Event)
 
@@ -67,7 +65,7 @@ func progressNotifier(logger *slog.Logger, publish publishProgress) notifyProgre
 	}
 }
 
-func newResultHandler(record func(context.Context, string, db.CheckResult, []string) (bool, string, error), notify notifyProgress) (func(context.Context, bus.Message) error, error) {
+func newResultHandler(record func(context.Context, string, db.CheckResult) (bool, string, error), notify notifyProgress) (func(context.Context, bus.Message) error, error) {
 	document, err := jsonschema.UnmarshalJSON(strings.NewReader(contracts.ResultSchema))
 	if err != nil {
 		return nil, fmt.Errorf("decode result schema: %w", err)
@@ -106,7 +104,7 @@ func newResultHandler(record func(context.Context, string, db.CheckResult, []str
 			Check: fields["check"].(string), Status: fields["status"].(string),
 			DurationMS: int32(duration), Error: message, Findings: findings,
 		}
-		saved, completed, err := record(ctx, scanID, result, fastChecks[:])
+		saved, completed, err := record(ctx, scanID, result)
 		if errors.Is(err, db.ErrScanNotFound) {
 			return fmt.Errorf("%w: unknown scan ID", bus.ErrPoison)
 		}

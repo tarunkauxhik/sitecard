@@ -6,8 +6,8 @@ import (
 )
 
 func TestCalculate(t *testing.T) {
-	if ScoreVersion != 1 {
-		t.Fatalf("ScoreVersion = %d, want 1", ScoreVersion)
+	if ScoreVersion != 2 {
+		t.Fatalf("ScoreVersion = %d, want 2", ScoreVersion)
 	}
 	headers := func(severities ...string) CheckResult {
 		return result("headers", "ok", severities...)
@@ -39,6 +39,33 @@ func TestCalculate(t *testing.T) {
 			got, err := json.Marshal(Calculate(tt.checks))
 			if err != nil || string(got) != tt.want {
 				t.Fatalf("Calculate = %s, err = %v, want %s", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestCalculatePerformance(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, evidence, severity, want string
+	}{
+		{"average three checks", "ok", `"70/100"`, "warning", `{"overall":90,"grade":"A","checks":{"headers":100,"dns_tls":100,"perf":70}}`},
+		{"zero is a score", "ok", `"0/100"`, "critical", `{"overall":66.66666666666667,"grade":"D","checks":{"headers":100,"dns_tls":100,"perf":0}}`},
+		{"critical cap", "ok", `"85/100"`, "critical", `{"overall":95,"grade":"C","checks":{"headers":100,"dns_tls":100,"perf":85}}`},
+		{"failed check", "timeout", `"20/100"`, "critical", `{"overall":100,"grade":"A","checks":{"headers":100,"dns_tls":100}}`},
+		{"out of range", "ok", `"101/100"`, "critical", `{"overall":100,"grade":"A","checks":{"headers":100,"dns_tls":100}}`},
+		{"non-string evidence", "ok", `{"score":100}`, "critical", `{"overall":100,"grade":"A","checks":{"headers":100,"dns_tls":100}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var perf []Finding
+			if err := json.Unmarshal([]byte(`[{"id":"perf.score","severity":"info","evidence":`+tc.evidence+`},{"id":"perf.lcp","severity":"`+tc.severity+`","evidence":"2 s"}]`), &perf); err != nil {
+				t.Fatal(err)
+			}
+			got, err := json.Marshal(Calculate([]CheckResult{
+				result("headers", "ok"), result("dns_tls", "ok"), result("screenshot", "ok", "critical"),
+				{Check: "perf", Status: tc.status, Findings: perf},
+			}))
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("score = %s, err = %v, want %s", got, err, tc.want)
 			}
 		})
 	}

@@ -193,7 +193,7 @@ sequenceDiagram
   B->>A: POST /v1/scans {url}
   A->>A: normalise, SSRF check, rate limit
   A->>R: cached? running? (coalescing)
-  A->>A: scan + outbox row in one DB transaction
+  A->>A: scan + task outbox rows in one DB transaction
   A-->>B: 202 {scan_id}; browser opens SSE
   O->>K: publish pending tasks → scan.tasks.fast, scan.tasks.browser
   K->>W: consume task, run checks
@@ -209,16 +209,24 @@ sequenceDiagram
 ```
 
 Key rules:
-- **Outbox pattern:** each new scan and its task commit together. Each terminal status and its
+- **Outbox pattern:** each new scan and its task rows commit together. Each terminal status and its
   `scan.completed` outbox row commit together.
 - **Outbox delivery:** the relay marks a batch published after Kafka acknowledges every row. A crash
   after an acknowledgment and before the Postgres commit leaves the row pending. The relay can
   publish it again, so consumers must be idempotent even with Kafka producer idempotence enabled.
 - **At-least-once + idempotency:** the aggregator locks the scan row and inserts each
   `(scan_id, check)` once. It ignores duplicate deliveries and results for terminal scans.
-- **Completion:** fast scans expect `headers`, `dns_tls`, and `tech`. Once all expected checks arrive, the scan
-  is `done` if all succeeded, `partial` if some succeeded, and `failed` if none succeeded.
-  `GET /v1/scans/{id}` includes the stored results in `checks`.
+- **Browser admission:** `BROWSER_SCANS_ENABLED=true` enables browser checks. An atomic Redis
+  counter admits up to 120 browser scans per hour across the API. At the cap or if Redis is
+  unavailable, the API creates a fast scan and returns `browser_skipped: true` in POST and GET.
+- **Completion:** each scan stores its expected checks. The default is `headers`, `dns_tls`, and
+  `tech`. Admitted browser scans add `perf` and `screenshot`. When all expected results arrive,
+  the scan is `done` if all succeeded, `partial` if some succeeded, and `failed` if none succeeded.
+  `GET /v1/scans/{id}` and the SSE stream include the stored results in `checks` and the scan's
+  `expected_checks`. The report marks each expected check without a result as not available.
+- **Scoring:** version 2 averages available scores from headers, DNS/TLS, and Lighthouse
+  performance. The existing grade thresholds and critical-finding cap apply. Stored reports
+  keep their original score and version.
 - **Live progress:** the aggregator sends best-effort Redis notifications after commits. The SSE
   route subscribes before reading its snapshot, sends fresh Postgres state on notifications, and
   checks Postgres every 5 s. It closes after sending the terminal state or at 55 s.
@@ -294,7 +302,7 @@ and fragment during URL normalization.
 | Table | Key columns |
 | --- | --- |
 | `sites` | id, domain (unique), sector, first_seen |
-| `scans` | id, site_id, status, trigger (user/api/bulk), requested_at, completed_at, deadline_at |
+| `scans` | id, site_id, status, trigger (user/api/bulk), requested_at, completed_at, deadline_at, expected_checks, browser_skipped |
 | `findings` | scan_id (FK to scans) + check (unique), status, payload JSONB (findings and error), duration_ms, received_at |
 | `reports` | scan_id, scores JSONB, ai_report JSONB, model, prompt_version, findings_hash, score_version |
 | `outbox` | id, topic, key, payload, created_at, published_at |

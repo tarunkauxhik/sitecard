@@ -34,6 +34,12 @@ describe("ScoreSummary", () => {
     expect(html).toContain("1 critical finding in SSL &amp; DNS");
   });
 
+  it("rounds a three-check average down so the score stays inside the grade's band", () => {
+    const html = render({ ...score, grade: "D", overall: 69.66666666666667, version: 2, checks: { headers: 40, dns_tls: 70, perf: 99 } });
+    expect(html).toContain("69/100");
+    expect(html).not.toContain("69.6");
+  });
+
   it("shows unavailable when the scan has no report or no scored checks", () => {
     const noScores = { ...score, grade: null, overall: null, checks: { headers: null, dns_tls: null } };
     expect(render(null)).toContain("Not available");

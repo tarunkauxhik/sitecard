@@ -58,8 +58,11 @@ func TestRecordResultPostgres(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			scan := createResultTestScan(t, ctx, store, time.Minute)
+			if _, err := store.pool.Exec(ctx, `UPDATE scans SET expected_checks = $2 WHERE id = $1::text::uuid`, scan.ID, tt.expected); err != nil {
+				t.Fatal(err)
+			}
 			for i, result := range tt.results {
-				saved, completed, err := store.RecordResult(ctx, scan.ID, result, tt.expected)
+				saved, completed, err := store.RecordResult(ctx, scan.ID, result)
 				if err != nil || !saved || (i+1 == len(tt.results) && completed != tt.name) || (i+1 < len(tt.results) && completed != "") {
 					t.Fatalf("record result: saved=%v completed=%q err=%v", saved, completed, err)
 				}
@@ -70,7 +73,7 @@ func TestRecordResultPostgres(t *testing.T) {
 					if err := store.pool.QueryRow(ctx, `SELECT received_at FROM findings WHERE scan_id = $1::text::uuid AND "check" = 'headers'`, scan.ID).Scan(&received); err != nil {
 						t.Fatal(err)
 					}
-					if saved, completed, err := store.RecordResult(ctx, scan.ID, timeout, tt.expected); err != nil || saved || completed != "" {
+					if saved, completed, err := store.RecordResult(ctx, scan.ID, timeout); err != nil || saved || completed != "" {
 						t.Fatalf("duplicate result: saved=%v completed=%q err=%v", saved, completed, err)
 					}
 					var unchanged bool
@@ -82,7 +85,7 @@ func TestRecordResultPostgres(t *testing.T) {
 			}
 			before := assertScanOutcome(t, ctx, store, scan.ID, tt.name, len(tt.results))
 			for _, late := range []CheckResult{tt.results[0], {Check: "tech", Status: "ok", Findings: json.RawMessage("[]")}} {
-				if saved, completed, err := store.RecordResult(ctx, scan.ID, late, tt.expected); err != nil || saved || completed != "" {
+				if saved, completed, err := store.RecordResult(ctx, scan.ID, late); err != nil || saved || completed != "" {
 					t.Fatalf("late result: saved=%v completed=%q err=%v", saved, completed, err)
 				}
 			}
@@ -101,7 +104,7 @@ func TestRecordResultPostgres(t *testing.T) {
 			}
 		})
 	}
-	if _, _, err := store.RecordResult(ctx, "00000000-0000-0000-0000-000000000000", headers, []string{"headers"}); !errors.Is(err, ErrScanNotFound) {
+	if _, _, err := store.RecordResult(ctx, "00000000-0000-0000-0000-000000000000", headers); !errors.Is(err, ErrScanNotFound) {
 		t.Fatalf("record result for absent scan: %v", err)
 	}
 }
@@ -112,7 +115,7 @@ func TestSweepExpiredPostgres(t *testing.T) {
 	running := createResultTestScan(t, ctx, store, -time.Minute)
 	locked := createResultTestScan(t, ctx, store, -time.Minute)
 	inGrace := createResultTestScan(t, ctx, store, time.Minute)
-	if _, _, err := store.RecordResult(ctx, running.ID, CheckResult{Check: "headers", Status: "ok", Findings: json.RawMessage("[]")}, []string{"headers", "dns_tls"}); err != nil {
+	if _, _, err := store.RecordResult(ctx, running.ID, CheckResult{Check: "headers", Status: "ok", Findings: json.RawMessage("[]")}); err != nil {
 		t.Fatal(err)
 	}
 	lock, err := store.pool.Begin(ctx)
@@ -166,17 +169,20 @@ func TestSweepExpiredPostgres(t *testing.T) {
 func TestReportCompletionRollsBackPostgres(t *testing.T) {
 	store, ctx := openTestStore(t)
 	scan := createResultTestScan(t, ctx, store, time.Minute)
+	if _, err := store.pool.Exec(ctx, `UPDATE scans SET expected_checks = '{headers}' WHERE id = $1::text::uuid`, scan.ID); err != nil {
+		t.Fatal(err)
+	}
 	lock, err := store.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Rollback(ctx)
-	if _, err := lock.Exec(ctx, `LOCK TABLE outbox IN SHARE MODE`); err != nil {
+	// The advisory lock keeps the aggregator package's tests, which go test runs in parallel, from inserting meanwhile.
+	if _, err := lock.Exec(ctx, `SELECT pg_advisory_xact_lock(7262); LOCK TABLE outbox IN SHARE MODE`); err != nil {
 		t.Fatal(err)
 	}
 	result := CheckResult{Check: "headers", Status: "ok", Findings: json.RawMessage("[]")}
-	expected := []string{"headers"}
-	saved, completed, err := store.RecordResult(ctx, scan.ID, result, expected)
+	saved, completed, err := store.RecordResult(ctx, scan.ID, result)
 	if saved || completed != "" || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "insert completion outbox") {
 		t.Fatalf("record result: saved=%v completed=%q err=%v, want a timeout inserting the completion outbox row", saved, completed, err)
 	}
@@ -185,7 +191,7 @@ func TestReportCompletionRollsBackPostgres(t *testing.T) {
 	}
 	assertScanOutcome(t, ctx, store, scan.ID, "queued", 0)
 	assertReport(t, ctx, store, scan.ID, "")
-	if _, _, err := store.RecordResult(ctx, scan.ID, result, expected); err != nil {
+	if _, _, err := store.RecordResult(ctx, scan.ID, result); err != nil {
 		t.Fatal(err)
 	}
 	assertReport(t, ctx, store, scan.ID, `{"overall":100,"grade":"A","checks":{"headers":100,"dns_tls":null}}`)
@@ -197,7 +203,7 @@ func assertReport(t *testing.T, ctx context.Context, store *Store, id, want stri
 	t.Helper()
 	var count int
 	var matches bool
-	if err := store.pool.QueryRow(ctx, `SELECT count(*), COALESCE(bool_and(score_version = 1 AND created_at IS NOT NULL
+	if err := store.pool.QueryRow(ctx, `SELECT count(*), COALESCE(bool_and(score_version = 2 AND created_at IS NOT NULL
 		AND scores = NULLIF($2, '')::jsonb), false) FROM reports WHERE scan_id = $1::text::uuid`, id, want).Scan(&count, &matches); err != nil {
 		t.Fatal(err)
 	}
@@ -211,8 +217,8 @@ func assertReport(t *testing.T, ctx context.Context, store *Store, id, want stri
 		}
 		return
 	}
-	if count != 1 || !matches || scan.Score == nil || scan.Score.Version != 1 {
-		t.Fatalf("report count = %d, scores match = %t, scan score = %+v, want one version 1 report with %s", count, matches, scan.Score, want)
+	if count != 1 || !matches || scan.Score == nil || scan.Score.Version != 2 {
+		t.Fatalf("report count = %d, scores match = %t, scan score = %+v, want one version 2 report with %s", count, matches, scan.Score, want)
 	}
 	scores, err := json.Marshal(scan.Score.Scores)
 	if err != nil || string(scores) != want {

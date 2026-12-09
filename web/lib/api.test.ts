@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, NETWORK_MESSAGE, errorMessage, startScan } from "./api";
+import { ApiError, type CheckResult, NETWORK_MESSAGE, type Scan, type ScanStatus, errorMessage, reportChecks, startScan } from "./api";
 
 const body = (code: string, message: string) => ({ error: { code, message } });
 
@@ -62,5 +62,34 @@ describe("startScan", () => {
     await expect(startScan("example.com")).rejects.toEqual(
       new ApiError("rate_limited", "Too many scans. Try again in 27 seconds."),
     );
+  });
+});
+
+describe("reportChecks", () => {
+  const result = (check: string): CheckResult => ({ check, status: "ok", duration_ms: 5, error: "", findings: [] });
+  const scan = (status: ScanStatus, checks: string[], expected?: string[]): Scan => ({
+    scan_id: "id", url: "https://example.com", status, requested_at: "", completed_at: null,
+    checks: checks.map(result), score: null, expected_checks: expected,
+  });
+  const browser = ["headers", "dns_tls", "tech", "perf", "screenshot"];
+
+  it("marks every expected check without a result once the scan is final", () => {
+    const checks = reportChecks(scan("partial", ["dns_tls", "headers", "tech"], browser));
+    expect([...checks.keys()]).toEqual(browser);
+    expect(checks.get("perf")).toBeUndefined();
+    expect(checks.get("screenshot")).toBeUndefined();
+    expect(checks.get("headers")?.check).toBe("headers");
+  });
+
+  it("lists only reported checks while the scan runs", () => {
+    expect([...reportChecks(scan("running", ["tech", "headers"], browser)).keys()]).toEqual(["headers", "tech"]);
+  });
+
+  it("falls back to the scored fast checks when the api omits expected_checks", () => {
+    expect([...reportChecks(scan("failed", ["tech"])).keys()]).toEqual(["headers", "dns_tls", "tech"]);
+  });
+
+  it("keeps results the scan did not expect", () => {
+    expect([...reportChecks(scan("done", ["perf"], ["headers"])).keys()]).toEqual(["headers", "perf"]);
   });
 });
