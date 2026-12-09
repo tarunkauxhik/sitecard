@@ -45,6 +45,11 @@ export function RecommendedFixes({ scan }: { scan: Scan }) {
   }
 
   const { summary, fixes, source } = scan.ai;
+  const firstFix = fixes[0]?.title;
+  // Older stored reports can still have the previous recommendation opening.
+  const lead = /^(?:there (?:are|were) )?no critical\b/i.test(summary.trimStart())
+    ? firstFix?.replace(/([^.!?…])$/, "$1.") ?? "The findings show no priority fix."
+    : summary;
   const anchors = new Map<string, string>();
   for (const { check, findings } of scan.checks) {
     for (const { id, severity } of findings ?? []) {
@@ -59,7 +64,7 @@ export function RecommendedFixes({ scan }: { scan: Scan }) {
           {source === "fallback" ? "Standard recommendations" : "AI-generated, check before applying"}
         </p>
       </div>
-      <p className="mt-2 max-w-[65ch] text-pretty wrap-anywhere"><PlainText text={summary} /></p>
+      <p className="mt-2 max-w-[65ch] text-pretty wrap-anywhere"><PlainText text={lead} /></p>
       {fixes.length > 0 && (
         <ol className="mt-5 list-decimal space-y-5 pl-7 marker:font-extrabold marker:text-ink">
           {fixes.map((fix) => {

@@ -384,3 +384,11 @@ Landing visual follow-up (2026-12-10), `feat/ui`. Chrome confirmed the shared co
 The “How it works” header link stays hidden until `/how-it-works` ships in part 2. `task test`,
 `task lint`, and the production build passed. Lighthouse on the final build scored 100 in all
 four categories in both themes, with zero layout shift and 149,966 bytes of initial JavaScript.
+
+Report visual follow-up (2026-12-10), `feat/ui`. Copy link sits below the placard and its polite
+confirmation clears after two seconds. One status line shows live progress or the scored findings,
+and the cache notice uses muted text with a text-style rescan button. Prompt version 4 makes
+warning-only reports lead with the first ranked fix, including standard and gap-filled reports.
+`task test` (73 web and 81 reporter tests), `task lint`, the production build, and the 30-fixture
+mock eval passed. Chrome verified the report at 320px and confirmed the Next.js indicator was
+absent from both production routes.

@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import type { ScanScore, Severity } from "../lib/api";
 
 const severityStyle = {
@@ -27,7 +26,7 @@ export function SeverityLabel({ severity }: { severity: Severity }) {
 const gradeColors = { A: "text-pass", B: "text-pass", C: "text-warning", D: "text-critical", F: "text-critical" };
 const issueDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
-export function GradePlacard({ grade, score, host, issuedAt, scanId, context, status, stamp, children }: {
+export function GradePlacard({ grade, score, host, issuedAt, scanId, context, status, stamp }: {
   grade?: ScanScore["grade"];
   score?: number | null;
   host?: string;
@@ -36,12 +35,11 @@ export function GradePlacard({ grade, score, host, issuedAt, scanId, context, st
   context?: string;
   status?: string;
   stamp?: boolean;
-  children?: ReactNode;
 }) {
   const issued = grade != null && score != null;
   const gradeColor = issued ? gradeColors[grade] : "text-muted";
   return (
-    <div className={`rounded-[8px] border-2 px-4 py-5 sm:px-6 ${gradeColor}${stamp && issued ? " placard-stamp" : ""}`}>
+    <section aria-label="Site grade" className={`rounded-[8px] border-2 px-4 py-5 sm:px-6 ${gradeColor}${stamp && issued ? " placard-stamp" : ""}`}>
       <div className="grid min-h-36 grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-4 sm:grid-cols-[5.25rem_minmax(0,1fr)] sm:gap-6">
         {issued ? (
           <p className="text-grade leading-none font-extrabold tracking-tight sm:text-grade-wide">
@@ -65,7 +63,6 @@ export function GradePlacard({ grade, score, host, issuedAt, scanId, context, st
           )}
         </div>
       </div>
-      {children}
-    </div>
+    </section>
   );
 }

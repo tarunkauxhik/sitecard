@@ -5,6 +5,7 @@ import type { Fixture, Summary } from '../evals/eval.ts';
 import { startMockEndpoint } from '../evals/mock.ts';
 import type { MockHandler } from '../evals/mock.ts';
 import { ChatClient } from '../src/llm.ts';
+import { createReporter } from '../src/service.ts';
 import { fallbackReport } from '../src/report.ts';
 import type { Finding } from '../src/report.ts';
 
@@ -167,6 +168,21 @@ test('the mock eval over all 30 fixtures meets the pass bar', async () => {
   assert.equal(largest?.coveredByModel, false);
   assert.equal(largest?.coveredTotal, true);
   assert.deepEqual(belowBar(summary), []);
+});
+
+test('the warning-only fixture leads with the highest-ranked fix in both report sources', async (t) => {
+  const fixture = (await loadFixtures()).find(({ name }) => name === 'missing-security-headers');
+  assert.ok(fixture);
+  const modelFix = { ...fix, title: 'Add a content security policy' };
+  const endpoint = await startMockEndpoint(() => content('No critical findings require remediation.', [modelFix]));
+  t.after(endpoint.close);
+  const chat = new ChatClient({ baseURL: endpoint.baseURL, model: 'your-model', apiKey: '' }, fetch, { backoff: () => 0 });
+  const generated = await createReporter({ chat })(fixture.findings);
+  assert.equal(generated.source, 'llm');
+  assert.ok(generated.report.fixes.some(({ source }) => source === 'template'));
+  for (const { report } of [generated, await createReporter({})(fixture.findings)]) {
+    assert.equal(report.summary, `${report.fixes[0].title}.`);
+  }
 });
 
 test('the pass bar flags each metric below its threshold', () => {

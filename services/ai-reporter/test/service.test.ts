@@ -119,7 +119,7 @@ test('retries invalid answers once with the original findings and a JSON-only no
     });
     const generated = await createReporter({ chat, admit: async () => ++slots > 0, log: (metrics) => { logs.push(metrics); } })(findings);
     assert.equal(generated.source, 'llm');
-    assert.deepEqual(generated.report, report);
+    assert.deepEqual(generated.report, { ...report, summary: 'Set a content policy.' });
     assert.equal(requests.length, 2);
     assert.equal(slots, 2);
     assert.equal(signals[1], signals[0]);
@@ -307,12 +307,12 @@ test('identical findings hit the cache before taking another quota slot', async 
   assert.equal(slots, 1);
 });
 
-test('keeps the safe summary when all proposed fixes are dropped and templates fill the gaps', async () => {
+test('leads with the first template when all proposed fixes are dropped', async () => {
   const secret = 'test-secret-value';
   const chat = client(async () => response(JSON.stringify({ ...report, fixes: [{ ...report.fixes[0], how: secret }] })), secret);
   const result = await createReporter({ chat })(findings);
   assert.equal(result.source, 'fallback');
-  assert.equal(result.report.summary, report.summary);
+  assert.equal(result.report.summary, 'Add a content security policy.');
   assert.equal(result.report.fixes[0].source, 'template');
   assert.doesNotMatch(JSON.stringify(result), new RegExp(secret));
 });

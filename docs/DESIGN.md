@@ -188,9 +188,11 @@ Sitecard                                         Scan another site
 |                  Based on 2 of 3 scored checks [when needed]  |
 |                  [Host]                                       |
 |                  Issued [date]                                |
-|                  Report [ID]                     [Copy link] |
+|                  Report [ID]                                  |
 +---------------------------------------------------------------+
-[Cached report from ...                                   Scan again]
+[Copy link]
+All checks finished: 4 warnings in Security headers, 2 in SSL & DNS.
+Cached report from 9 minutes ago.  [Scan again]
 [Bot-protection notice]
 
 Fix these first
@@ -216,11 +218,12 @@ Scan another site             Scan another site
 | Grading...            |     | [Grade] [Score] / 100  |
 | [Host]                |     | [Scored-check note]    |
 +-----------------------+     | [Host]                |
-Scanning...                   | Issued [date]         |
-                              | Report [ID]           |
-                              | [Copy link]           |
-Inspection checklist          +-----------------------+
-[Tick] Security headers      [Notices when present]
+Scanning... 1 of 3 checks      | Issued [date]         |
+returned.                     | Report [ID]           |
+                              +-----------------------+
+                              [Copy link]
+Inspection checklist          [Status and notices]
+[Tick] Security headers
        Finished
 [Ring] SSL & DNS              Fix these first
        Waiting for result     [Source and numbered fixes]
@@ -235,25 +238,28 @@ Inspection checklist          +-----------------------+
 Derive the displayed hostname from the stored URL. Use `completed_at` for the issue date and show
 “Report [first eight characters of scan_id]” below it in Public Sans with tabular figures, including
 on the sample. Leave the issue fields empty while work is pending. Preserve stored grade and score
-versions, grade caps,
-the existing display rounding, and the explanation of which findings contributed. Count the
-available scored results against the scored checks this scan expected. Tech stack and Screenshot
+versions, grade caps, and display rounding. Combine progress and the findings that drove the
+grade in one status line. Count the available scored results against the scored checks this scan
+expected. Tech stack and Screenshot
 don’t contribute. A fast-only scan with both available scores is complete for scoring. Keep the
 existing fallback for older reports that omit expected checks. “Based on 2 of 3 scored checks”
 is the pattern for a grade with missing scores.
 
 Put “Fix these first” below the placard and any notices. Use an ordered list in the reporter’s
 ranked order, with each fix linking to its finding. Show “AI-generated, check before applying”
-or “Standard recommendations” using the report’s source. Keep the recommendation summary,
-effort, and instructions as text. Check sections follow the scan’s expected order, with any other
-received sections after them. Show the actual count for each severity, then finding rows with a
+or “Standard recommendations” using the report’s source. When there are no critical findings,
+lead the summary with the first ranked fix, including when templates fill the gaps. Keep the
+recommendation summary, effort, and instructions as text. Check sections follow the scan’s
+expected order, with any other received sections after them. Show the actual count for each severity, then finding rows with a
 glyph, label, title, and evidence below the title when present. Keep technology categories where
 available. Collapse passing findings per check behind “Show N passing findings.” Put counts above
 the rows on narrow screens. Show a validated screenshot in its own check section.
 
-“Copy link” copies the same-origin absolute URL for `/scan/[id]` without transient cache or
-cooldown flags. Keep focus on the button and announce “Link copied.” If the clipboard fails, show
-“Couldn’t copy the link. Copy it from this field.” with a labeled, selectable URL field. Keep both
+Keep the placard free of controls. Put “Copy link” in a separate row immediately below it. Copy the
+same-origin absolute URL for `/scan/[id]` without transient cache or cooldown flags. Keep focus on
+the button and announce “Link copied.” in a polite live region after success. Clear the message
+after two seconds. If the clipboard fails, show “Couldn’t copy the link. Copy it from this field.”
+with a labeled, selectable URL field. Keep both
 the copied URL and its fallback independent of the scanned site’s address.
 
 ### Report states
@@ -262,11 +268,11 @@ the copied URL and its fallback independent of the scanned site’s address.
 | --- | --- |
 | Loading | “Loading report…” in the report header. Wait for scan data before showing a host or expected checks. |
 | Queued | “Queued. Waiting for a worker.” Show “Grading…” in the placard and “Waiting for result” for outstanding expected checks. Show a queue position only if the API supplies it. |
-| Running | “Scanning…” with “Grading…” in the placard. Tick each successful check on arrival, show its available results below, and leave outstanding checks marked “Waiting for result.” Use a separate mark and text for a returned failure, timeout, or block. |
-| Done | Show the issued placard, “All checks finished,” and the report. Preserve the no-grade state when the available results don’t support a grade. |
-| Partial | “Some checks couldn’t finish. Review the available results or scan again.” Keep results and any issued grade. Show the scored-check fraction when applicable, identify each missing check, and offer “Scan again”. |
+| Running | “Scanning…” and the number of expected checks returned, with “Grading…” in the placard. Tick each successful check on arrival, show its available results below, and leave outstanding checks marked “Waiting for result.” Use a separate mark and text for a returned failure, timeout, or block. |
+| Done | Show the issued placard and combine “All checks finished” with the findings that drove the grade. Explain when the available results don’t support a grade. |
+| Partial | “Some checks couldn’t finish” with a summary of the findings that contributed or the reason a grade is unavailable. Keep results and any issued grade, identify each missing check, and offer “Scan again”. |
 | Failed | “No checks finished successfully. Scan again to retry.” Show an unissued placard with “Grade unavailable”, keep any returned check errors visible, and offer “Scan again”. |
-| Cached | “Cached report from [age]” with the original date and “Scan again”. During a retry use “Scanning…”. If the API denies a fresh scan, keep this report and show the existing cooldown. |
+| Cached | Show “Cached report from [age].” as muted text beside a text-style “Scan again” button. During a retry use “Scanning…”. If the API denies a fresh scan, keep this report and show the existing cooldown. |
 | Bot protection | “Bot protection blocked [affected checks]. Those results may describe the protection page.” Include a vendor name when reported, and say which scores were excluded. Keep independent results visible. |
 | AI pending | “Writing recommendations…” under “Fix these first”. Keep the grade and checks visible and follow the existing 45-second window after completion. |
 | Not available | For a missing expected result after completion, show “Not available” in its check section. If no scores contribute, show “Grade unavailable” with the reason. If recommendations fail to arrive, show “Recommendations aren’t available. Review the findings below.” Display a returned standard list with its source label. |

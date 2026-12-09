@@ -6,6 +6,7 @@ it.each(["production", "development"] as const)("only allows localhost in the de
   vi.resetModules();
   vi.stubEnv("NODE_ENV", env);
   const { default: config } = await import("./next.config");
+  expect(config.devIndicators).toBe(false);
   const [route] = await config.headers!();
   const csp = route.headers.find(({ key }) => key === "Content-Security-Policy")?.value;
   const connect = csp?.split("; ").find((directive) => directive.startsWith("connect-src "));

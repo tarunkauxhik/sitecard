@@ -60,6 +60,12 @@ describe("recommended fixes", () => {
     }
   });
 
+  it("leads with the first fix when a stored report opens with an absence of critical findings", () => {
+    const html = render({ ...report, summary: "No critical findings require remediation." });
+    expect(html).toContain("&lt;b&gt;Set HSTS&lt;/b&gt;.</p>");
+    expect(html).not.toContain("No critical findings");
+  });
+
   it.each([
     ["llm", "AI-generated, check before applying"],
     ["cache", "AI-generated, check before applying"],

@@ -141,6 +141,7 @@ describe("recommendations on the scan report", () => {
     expect(item("headers")).toContain("Finished");
     expect(item("tech")).toContain("Failed");
     expect(item("dns_tls")).toContain("Waiting for result");
+    expect(container.querySelector("article > [role='status']")?.textContent).toBe("Scanning… 2 of 4 checks returned.");
     expect(container.querySelector(".placard-stamp")).toBeNull();
 
     act(() => events.emit("update", scored));
@@ -165,7 +166,7 @@ describe("recommendations on the scan report", () => {
   });
 
   it("copies the stable report URL and exposes a selectable field if copying fails", async () => {
-    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Denied"));
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Denied"));
     const clipboard = vi.spyOn(window, "navigator", "get").mockReturnValue(Object.assign(Object.create(navigator), {
       clipboard: { writeText },
     }));
@@ -173,16 +174,42 @@ describe("recommendations on the scan report", () => {
       fetchScan.mockImplementation(async () => Response.json(scored));
       await renderReport(true, id);
       const button = [...container.querySelectorAll("button")].find((node) => node.textContent === "Copy link")!;
+      const placard = container.querySelector('section[aria-label="Site grade"]');
+      expect(placard).toBeTruthy();
+      expect(placard?.querySelector("button, a, input")).toBeNull();
+      expect(placard?.nextElementSibling).toBe(button.parentElement);
+      const feedback = button.parentElement?.querySelector('[aria-live="polite"]');
+      expect(feedback?.textContent).toBe("");
+      expect(writeText).not.toHaveBeenCalled();
       await act(async () => button.click());
       const url = new URL(`/scan/${id}`, window.location.origin).href;
       expect(writeText).toHaveBeenCalledWith(url);
-      expect(container.textContent).toContain("Link copied.");
+      expect(feedback?.textContent).toBe("Link copied.");
+      await advance(1_999);
+      expect(feedback?.textContent).toBe("Link copied.");
+      await act(async () => button.click());
+      await advance(1_999);
+      expect(feedback?.textContent).toBe("Link copied.");
+      await advance(1);
+      expect(feedback?.textContent).toBe("");
       await act(async () => button.click());
       expect(container.textContent).toContain("Couldn’t copy the link.");
       expect(container.querySelector<HTMLInputElement>("#report-link")?.value).toBe(url);
     } finally {
       clipboard.mockRestore();
     }
+  });
+
+  it("combines completion and the counts that drove the grade into a single status line", async () => {
+    const warnings = (name: string, count: number): CheckResult => ({
+      ...check(name), findings: Array.from({ length: count }, (_, id) => ({ id: `${name}-${id}`, title: "Warning", severity: "warning" })),
+    });
+    fetchScan.mockImplementation(async () => Response.json({
+      ...scored, status: "done", checks: [warnings("headers", 4), warnings("dns_tls", 2)],
+    }));
+    await renderReport(true, id);
+    expect(container.querySelector("article > [role='status']")?.textContent)
+      .toBe("All checks finished: 4 warnings in Security headers, 2 in SSL & DNS.");
   });
 
   it.each([[404, "not_found", "We couldn’t find this report."], [503, "unavailable", "Couldn’t load the report."]])(

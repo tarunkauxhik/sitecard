@@ -13,8 +13,9 @@ describe("CachedReportBanner", () => {
       completedAt: "2026-12-09T09:45:00Z", onScanAgain: () => {},
     }));
     expect(html).toContain("Cached report from");
-    expect(html).toContain(">15 minutes ago</time>");
+    expect(html).toContain(">15 minutes ago</time>.");
     expect(html).toContain(">Scan again</button>");
+    expect(html).not.toMatch(/bg-surface|primary-button/);
   });
 
   it("explains the cooldown after a fresh request is denied", () => {

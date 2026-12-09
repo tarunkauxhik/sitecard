@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import {
   aiPendingUntil, AI_WAIT_MS, ApiError, type CheckResult, expectedChecks, FINAL_STATUSES, getScan, NETWORK_MESSAGE,
-  reportChecks, type Scan, scanReportPath, type ScanStatus, startScan,
+  reportChecks, type Scan, scanReportPath, startScan,
 } from "../../../lib/api";
 import { CHECK_NAMES, evidenceText, findingAnchor, groupFindings, groupTechFindings } from "../../../lib/findings";
 import { watchScan } from "../../../lib/scan-progress";
@@ -14,15 +14,7 @@ import { BrowserSkipped, ScreenshotSection } from "./browser-checks";
 import { BotProtectionNotice } from "./bot-protection";
 import { CachedReportBanner } from "./cached-report";
 import { RecommendedFixes } from "./recommended-fixes";
-import { ScoreSummary } from "./score-summary";
-
-const STATUS_TEXT: Record<ScanStatus, string> = {
-  queued: "Queued. Waiting for a worker.",
-  running: "Scanning…",
-  done: "All checks finished.",
-  partial: "Some checks couldn’t finish. Review the available results or scan again.",
-  failed: "No checks finished successfully. Scan again to retry.",
-};
+import { reportStatus, ScoreSummary } from "./score-summary";
 
 const CHECK_STATUS: Record<CheckResult["status"], string> = {
   ok: "Finished",
@@ -124,7 +116,6 @@ export function ScanReport({ id, cached, freshDenied }: { id: string; cached: bo
   const checks = reportChecks(scan);
   const host = scan && URL.canParse(scan.url) ? new URL(scan.url).hostname : undefined;
   const expected = scan ? expectedChecks(scan) : [];
-  const returned = expected.filter((name) => checks.get(name)).length;
   const cachedCompletedAt = cached && (scan?.status === "done" || scan?.status === "partial") ? scan.completed_at : null;
 
   return (
@@ -134,23 +125,17 @@ export function ScanReport({ id, cached, freshDenied }: { id: string; cached: bo
         <Link href="/" className="site-link inline-flex min-h-11 items-center font-semibold">Scan another site</Link>
       </nav>
       {scan && isFinal ? (
-        <ScoreSummary score={scan.score} checks={scan.checks} expectedChecks={scan.expected_checks} host={host}
-          issuedAt={scan.completed_at} scanId={scan.scan_id} stamp={stamp}>
-          <CopyReportLink id={reportId} />
-        </ScoreSummary>
+        <ScoreSummary score={scan.score} expectedChecks={scan.expected_checks} host={host}
+          issuedAt={scan.completed_at} scanId={scan.scan_id} stamp={stamp} />
       ) : (
-        <GradePlacard host={host} status={scan ? "Grading…" : error ? "Grade unavailable" : "Loading report…"}>
-          <div className="min-h-11" aria-hidden="true" />
-        </GradePlacard>
+        <GradePlacard host={host} status={scan ? "Grading…" : error ? "Grade unavailable" : "Loading report…"} />
       )}
+      {isFinal && <CopyReportLink id={reportId} />}
 
-      <div className="mt-3" role="status">
-        {scan && STATUS_TEXT[scan.status]}
-        {scan && !isFinal && (
-          <span className="sr-only"> {returned} of {expected.length} expected checks returned.</span>
-        )}
+      <p className="mt-3 text-meta text-pretty text-muted" role="status">
+        {scan && reportStatus(scan)}
         {isFinal && stamp && scan.score?.grade && <span className="sr-only"> Grade {scan.score.grade} issued.</span>}
-      </div>
+      </p>
       {error && (
         <div className="my-4 bg-surface p-4">
           <p role="alert">{ERROR_TEXT[error]}</p>
@@ -197,26 +182,30 @@ export function ScanReport({ id, cached, freshDenied }: { id: string; cached: bo
 }
 
 function CopyReportLink({ id }: { id: string }) {
-  const [copied, setCopied] = useState(false);
-  const [fallback, setFallback] = useState("");
+  const [feedback, setFeedback] = useState<{ fallback?: string } | null>(null);
+  const fallback = feedback?.fallback;
+
+  useEffect(() => {
+    if (!feedback || feedback.fallback) return;
+    const timeout = setTimeout(() => setFeedback(null), 2_000);
+    return () => clearTimeout(timeout);
+  }, [feedback]);
 
   async function copy() {
     const url = new URL(`/scan/${encodeURIComponent(id)}`, window.location.origin).href;
     try {
       await navigator.clipboard.writeText(url);
-      setFallback("");
-      setCopied(true);
+      setFeedback({});
     } catch {
-      setCopied(false);
-      setFallback(url);
+      setFeedback({ fallback: url });
     }
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-x-3 text-ink sm:justify-end">
+    <div className="mt-2 flex flex-wrap items-center gap-x-3">
       <button type="button" onClick={() => void copy()} className="secondary-button">Copy link</button>
-      <p role="status" className="text-meta text-muted">
-        {copied ? "Link copied." : fallback ? "Couldn’t copy the link. Copy it from this field." : ""}
+      <p aria-live="polite" aria-atomic="true" className="text-meta text-muted">
+        {fallback ? "Couldn’t copy the link. Copy it from this field." : feedback ? "Link copied." : ""}
       </p>
       {fallback && (
         <div className="w-full">

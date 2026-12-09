@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
-export const PROMPT_VERSION = 3;
+export const PROMPT_VERSION = 4;
 export const maxModelFixes = 5;
 const maxReportFixes = 8;
 const maxSummary = 200;
@@ -70,6 +70,7 @@ export function buildPrompt(findings: Finding[]): Message[] {
       `Each fix has finding_id, title (up to ${maxTitle} characters), why (up to ${maxWhy} characters), how (up to ${maxHow} characters), and effort (low, medium or high).`,
       'Keep the summary to one sentence and each fix concise. Omit optional details if needed to fit the output budget.',
       'Use plain text. Choose the most important findings, critical first, then warnings and useful informational findings. Never fix a pass finding.',
+      'Start the summary with the highest-impact fix. Skip statements about the absence of critical findings.',
       'Do not invent findings or site details. When no finding needs a fix, return an empty fixes array and a brief summary.',
       'Links are optional. Use only HTTPS links to ' + [...docs].join(', ') + '.',
     ].join('\n') },
@@ -321,7 +322,11 @@ export function fallbackReport(findings: Finding[]): Report {
     if (fix) fixes.push(fix);
     if (fixes.length === maxReportFixes) break;
   }
-  const summary = fixes.length ? 'Start with the highest-impact findings below.' :
-    findings.length ? 'The available findings do not identify a priority fix.' : 'There were no findings available to recommend a fix.';
-  return { summary, fixes };
+  return { summary: prioritySummary(findings, fixes), fixes };
+}
+
+export function prioritySummary(findings: Finding[], fixes: Fix[]): string {
+  const title = fixes[0]?.title;
+  if (title) return /[.!?…]$/.test(title) ? title : `${title}.`;
+  return findings.length ? 'The available findings do not identify a priority fix.' : 'There were no findings available to recommend a fix.';
 }
