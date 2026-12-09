@@ -393,8 +393,23 @@ warning-only reports lead with the first ranked fix, including standard and gap-
 mock eval passed. Chrome verified the report at 320px and confirmed the Next.js indicator was
 absent from both production routes.
 
+<<<<<<< HEAD
+UI part 2 (2026-12-10), `feat/ui-part2`. The architecture page and header link are in place.
+The landing cover prerenders, while report previews use the stored grade and hostname and show
+unissued states when needed. The not-found and runtime-error pages offer a single recovery action.
+`task test` (78 web tests), `task lint`, and the production build passed. Chrome verified visible
+keyboard focus and layout at 375px, runtime retry, and 1200 × 630 previews. Lighthouse scored 100
+in all four categories in both themes on `/`, with zero layout shift and 149,944 bytes of initial
+JavaScript transferred.
+Follow-up fixes: a plainer site description, a one-day immutable cache for final report previews
+(pending and unavailable previews stay `no-store`), and How it works sections on reliability and
+browser isolation with a link to the source. `task test` (78 web tests) and `task lint` passed. One
+`task test` run failed to load all 13 web suites ("Vitest failed to find the current suite"), then
+passed on rerun; the cause is not known.
+=======
 Reporter summary follow-up (2026-12-10), `fix/ai-summary-lead`. Preserve substantive summaries
 and remove an opening sentence that only states there are no critical findings. Use the first
 ranked fix if no summary text remains. The change applies to generated and cached reports and
 keeps prompt version 4. `task test` (82 reporter tests), `task lint`, and the 30-fixture mock eval
 passed.
+>>>>>>> origin/main

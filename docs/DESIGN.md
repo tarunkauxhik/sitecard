@@ -7,7 +7,8 @@ a framed placard leads the report. Give it the directness of a posted inspection
 original layout and Sitecard’s own wording. Put the next action close to the result and let readers
 trace each recommendation to its finding and evidence.
 
-This specification covers `/` and `/scan/[id]`. The scan form is available without signup.
+This specification covers the landing page, scan reports, architecture page, and their shared UI.
+The scan form is available without signup.
 
 ## Color and type
 
@@ -153,8 +154,7 @@ The two example hosts are buttons that fill the input and return focus to it. Pl
 associate it with the input. The user chooses “Scan site” to submit. Keep the label visible and
 accept a bare hostname or a full public URL. Show “Scanning…” during submission.
 
-Put the GitHub link on the right of the header. The “How it works” link points to
-`/how-it-works` and stays hidden until the page ships.
+Put “How it works” and “GitHub” on the right of the header.
 
 The sample comes from a completed local Sitecard scan of the public host `example.com`. Report
 `ce44cc3f-6234-497b-a753-165104c0bf2c` finished on 9 December 2026 (UTC) and returned a C (70/100),
@@ -283,6 +283,21 @@ The inspection checklist comes from `expected_checks`, with the existing compati
 Browser checks appear when expected. When browser work is skipped, explain it separately and keep
 the actual checklist and scoring denominator. Announce meaningful progress in one polite live
 region without moving focus or rereading the report.
+
+## Architecture, shared previews, and recovery pages
+
+`/how-it-works` uses the same paper, typography, and left edge as the landing page. One diagram
+traces a scan from the API and outbox through Kafka, workers, the aggregator, Postgres and Redis,
+and the browser’s event stream. Follow it with short sections on SSRF, rate limits, caching, and
+the AI reporter. Describe the reporter’s generic OpenAI-compatible endpoint.
+
+Use a static Open Graph cover for the landing page and a request-time placard for the scan route.
+The scan preview shows the stored grade, the displayed score, and the hostname. Give running and
+unavailable reports a muted unissued state. Both covers use the light palette and local fonts from
+[Public Sans v2.001](https://github.com/uswds/public-sans/releases/tag/v2.001).
+
+The not-found and runtime-error pages use the shared shell and one recovery action each. Say what
+happened in the heading. Offer “Scan a site” for a missing page and “Try again” for a runtime error.
 
 ## Motion and copy
 
