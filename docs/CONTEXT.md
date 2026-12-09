@@ -24,7 +24,7 @@ Read once at the start; keep it up to date when environments or big decisions ch
 | --- | --- | --- |
 | Laptop | Development | Windows 11 x64, PowerShell, VS Code. Repo at `C:\Users\tarun\projects\siteCard`. Go 1.27, air 1.67, Node 24, npm 11, Git, Docker Desktop, Task. No WSL setup (Docker Desktop uses it internally). |
 | AI tools | Coding | Claude Code, Codex, Cursor, Kilo Code (apps / VS Code extensions). All read `AGENTS.md`. codebase-memory MCP enabled per tool. |
-| GitHub | Code + CI | `github.com/tarunkauxhik/sitecard`, public. CI on GitHub Actions, arm64 runners. CI builds three images and deploys after checks pass on every merge to `main`. The VM pulls the public GHCR packages `sitecard-api`, `sitecard-worker-fast` and `sitecard-aggregator` anonymously. |
+| GitHub | Code + CI | `github.com/tarunkauxhik/sitecard`, public. CI on GitHub Actions, arm64 runners. CI builds six images and deploys after checks pass on every merge to `main`. The VM pulls the public GHCR packages `sitecard-api`, `sitecard-worker-fast`, `sitecard-aggregator`, `sitecard-egress-proxy`, `sitecard-chrome` and `sitecard-worker-browser` anonymously. |
 | VM | Backend production | Oracle Cloud Always Free, Ubuntu, **aarch64 (ARM)**, 2 CPU, 11 GiB RAM (~9 GiB free), 2 GiB swap, ~68 GB disk free. Docker 29.8, Compose v5.6, nginx 1.24. Hostname `tarun-vcn`, admin user `ubuntu`. |
 | Vercel | Frontend production | Next.js app, preview deploy per PR (set up in a later step). |
 | Cloudflare | DNS, CDN, protection | Proxies `api.viratkohli.tech` with Full (strict) TLS and an Origin Certificate. |
@@ -53,10 +53,15 @@ Other projects already run on this VM. Sitecard must never break them.
 
 **Sitecard rules on the VM**
 - Lives in `/opt/sitecard`, Docker Compose project name `sitecard`, owned by user `deploy`.
-- Production runs `api`, `worker-fast`, `aggregator`, `postgres` and `kafka` from
-  `deploy/compose.prod.yaml`. Only the API publishes a port (`127.0.0.1:8090`). Everything shares an
-  `internal: true` network; only `api` and `worker-fast` also join `egress`. Memory limits add up to
-  about 1.9 GB of the ~4 GB budget. Set CPU and memory limits on every new container.
+- Production runs `api`, `worker-fast`, `aggregator`, `chrome`, `egress-proxy`, `worker-browser`,
+  `postgres`, `kafka` and `redis` from `deploy/compose.prod.yaml`. Only the API publishes a port
+  (`127.0.0.1:8090`). The app containers share an `internal: true` network; only `api` and
+  `worker-fast` also join `egress`. The browser stack uses its own internal networks: `browser`
+  (Chrome and the proxy), `cdp` (Chrome and the worker) and `worker-kafka` (Kafka and the worker),
+  each with an isolated gateway. Kafka's `BROWSER` listener on `kafka:29092` is bound to Kafka's
+  `worker-kafka` address. Memory limits add up to about 3.7 GB of the ~4 GB budget (Chrome 1.2 GB,
+  Kafka 1 GB, Postgres 512 MB, `worker-browser` and Redis 256 MB each, the rest 128 MB each).
+  Set CPU and memory limits on every new container.
 - Secrets live in `/opt/sitecard/env/<service>.env` (owner `deploy`, mode 600), never in git. The
   VM public IP is kept out of git too (it is in `BLOCKED_IPS` in those files) because Cloudflare
   hides the origin.
@@ -69,7 +74,11 @@ Other projects already run on this VM. Sitecard must never break them.
   Run `sudo nginx -t` before every reload. Certificate paths and nginx limits are in
   `PLAYBOOK.md` section 6.
 - The browser worker can reach the internet only through the egress proxy, which also blocks
-  private IPs and the VM's own public IP, so scanned pages can't reach other projects.
+  private IPs and the VM's own public IP, so scanned pages can't reach other projects. The VM public
+  IP for the proxy lives in `/opt/sitecard/env/egress-deny.txt` (owner `deploy`, group `65532`,
+  mode `0640`), mounted read-only. `deploy/prod_isolation_check.sh` proves the boundary on the
+  running containers. `BROWSER_SCANS_ENABLED` stays `false` until stage B of the rollout in
+  `PLAYBOOK.md` section 6.
 - AI tools never get SSH access to the VM. Tarun runs every VM command.
 
 ---

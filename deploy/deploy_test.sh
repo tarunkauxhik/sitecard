@@ -43,13 +43,17 @@ case "$*" in
       printf '%s\n' postgres kafka redis api worker-fast
     elif [[ $IMAGE_SHA == "${NO_REDIS_SHA:-}" ]]; then
       printf '%s\n' postgres kafka api worker-fast aggregator
-    else
+    elif [[ $IMAGE_SHA == "${NO_BROWSER_SHA:-}" ]]; then
       printf '%s\n' postgres kafka redis api worker-fast aggregator
+    else
+      printf '%s\n' postgres kafka redis api worker-fast aggregator chrome egress-proxy worker-browser
     fi
     ;;
   'config --images')
     printf '%s\n' "$registry/sitecard-api:$IMAGE_SHA" "$registry/sitecard-worker-fast:${WORKER_TAG:-$IMAGE_SHA}" \
-      "$registry/sitecard-aggregator:$IMAGE_SHA" postgres:16-alpine apache/kafka:4.4.0 redis:7-alpine
+      "$registry/sitecard-aggregator:$IMAGE_SHA" "$registry/sitecard-chrome:$IMAGE_SHA" \
+      "$registry/sitecard-egress-proxy:$IMAGE_SHA" "$registry/sitecard-worker-browser:$IMAGE_SHA" \
+      postgres:16-alpine apache/kafka:4.4.0 redis:7-alpine
     ;;
   pull) printf 'pull %s\n' "$IMAGE_SHA" >>calls ;;
   'pull --policy missing') printf 'pull-missing %s\n' "$IMAGE_SHA" >>calls ;;
@@ -70,7 +74,7 @@ chmod +x bin/*
 good=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 bad=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 old=cccccccccccccccccccccccccccccccccccccccc
-apps='aggregator api worker-fast'
+apps='aggregator api chrome egress-proxy worker-browser worker-fast'
 
 expect_failure() {
   local exit_code=$1 message=$2
@@ -120,6 +124,8 @@ expect_calls "pull-missing $good" "up $good $apps"
 expect_failure 1 "Sitecard restored to $good." env NO_AGGREGATOR_SHA="$bad" bash deploy.sh "$bad"
 expect_calls "pull-missing $good" "up $good $apps"
 expect_failure 1 "Sitecard restored to $good." env NO_REDIS_SHA="$bad" bash deploy.sh "$bad"
+expect_calls "pull-missing $good" "up $good $apps"
+expect_failure 1 "Sitecard restored to $good." env NO_BROWSER_SHA="$bad" bash deploy.sh "$bad"
 expect_calls "pull-missing $good" "up $good $apps"
 expect_failure 1 "Sitecard restored to $good." env CONFIG_FAIL=1 bash deploy.sh "$bad"
 expect_calls "pull-missing $good" "up $good $apps"
