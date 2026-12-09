@@ -6,7 +6,7 @@ import "./globals.css";
 
 const publicSans = Public_Sans({ subsets: ["latin"], weight: ["400", "600", "800"], variable: "--font-public-sans" });
 const plexMono = IBM_Plex_Mono({ subsets: ["latin"], weight: "400", variable: "--font-plex-mono", preload: false });
-const description = "Get a website grade and see what to fix first. Sitecard checks security headers, SSL and DNS, site software, and performance when available.";
+const description = "Get a website grade and see what to fix first. Sitecard checks security headers, SSL and DNS, the software a site runs on, and page speed.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://viratkohli.tech"),

@@ -74,7 +74,27 @@ export default function HowItWorks() {
             is unavailable.
           </p>
         </section>
+        <section aria-labelledby="reliability">
+          <h2 id="reliability" className="text-section font-semibold tracking-tight">Reliability</h2>
+          <p className="mt-2">
+            An outbox relay publishes saved tasks to Kafka. Delivery is at least once, so every consumer is idempotent and a repeated message changes
+            nothing. Messages that keep failing go to a dead-letter topic. A deadline sweeper finishes scans that
+            stall, and the completion event is written once, in the same transaction as the final result.
+          </p>
+        </section>
+        <section aria-labelledby="browser-isolation">
+          <h2 id="browser-isolation" className="text-section font-semibold tracking-tight">Browser isolation</h2>
+          <p className="mt-2">
+            Chrome runs on its own network. All of its traffic goes through an egress
+            proxy that allows only public addresses.
+          </p>
+        </section>
       </div>
+      <p className="mt-10">
+        <a href="https://github.com/tarunkauxhik/sitecard" className="site-link font-semibold">
+          Read the source on GitHub
+        </a>
+      </p>
     </article>
   );
 }

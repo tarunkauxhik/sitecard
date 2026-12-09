@@ -40,6 +40,7 @@ export default async function ScanImage({ params }: { params: Promise<{ id: stri
         {host && <span style={{ color: "#4A5568", fontSize: 34, wordBreak: "break-all" }}>{host}</span>}
       </div>
     </div>,
-    { "Cache-Control": "no-store" },
+    // A final scan never changes, so crawlers and CDNs can keep its image.
+    { "Cache-Control": scan && !pending ? "public, max-age=86400, s-maxage=86400, immutable" : "no-store" },
   );
 }

@@ -41,7 +41,7 @@ describe("Open Graph images", () => {
     const html = await image.text();
     expect(fetchScan).toHaveBeenCalledWith(expect.stringContaining(`/v1/scans/${id}`),
       expect.objectContaining({ cache: "no-store", signal: expect.any(AbortSignal) }));
-    expect(image.headers.get("Cache-Control")).toBe("no-store");
+    expect(image.headers.get("Cache-Control")).toBe("public, max-age=86400, s-maxage=86400, immutable");
     expect(html).toContain(">C</");
     expect(html).toContain(">70/100</");
     expect(html).toContain(">example.com</");
@@ -50,7 +50,9 @@ describe("Open Graph images", () => {
 
   it("shows an unissued placard while the scan runs", async () => {
     fetchScan.mockImplementation(async () => Response.json({ ...scan, status: "running", score: null }));
-    const html = await (await renderScanImage()).text();
+    const image = await renderScanImage();
+    const html = await image.text();
+    expect(image.headers.get("Cache-Control")).toBe("no-store");
     expect(html).toContain("Grading…");
     expect(html).toContain(">example.com</");
     expect(html).not.toContain("/100");
@@ -58,7 +60,9 @@ describe("Open Graph images", () => {
 
   it("returns a neutral preview when the report cannot be loaded", async () => {
     fetchScan.mockImplementation(async () => Response.json({ error: { message: "private diagnostic" } }, { status: 503 }));
-    const html = await (await renderScanImage()).text();
+    const image = await renderScanImage();
+    const html = await image.text();
+    expect(image.headers.get("Cache-Control")).toBe("no-store");
     expect(html).toContain("Report unavailable");
     expect(html).not.toContain("private diagnostic");
   });
