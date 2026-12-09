@@ -160,6 +160,10 @@ Done:
   `--models`, and `--check` enforces the pass bar in `PLAN.md` section 9. The real eval has not
   been rerun yet.
 
+- CI speedup is implemented on `ci/speed`. PRs run checks for changed areas and `ci-ok` gates
+  the result. Main pushes run the full suite. Buildx uses a GHCR cache and the two isolation
+  matrices load prebuilt images on x64 and ARM64. Only the main image job writes to GHCR.
+
 Next:
 
 1. Run the real eval with `--check` (see `PLAN.md` section 9) and read the outcome counts. Fix
@@ -280,3 +284,12 @@ Verification (2026-12-09), `fix/ai-eval`. In `services/ai-reporter`: lint, typec
 `npm run eval:mock` (25 scans all `ok`, pass bar PASS) passed. Against a closed loopback port,
 `--check` recorded 25 `network` outcomes after one retry each and exited 1. The real eval was
 not run.
+
+Verification (2026-12-09), `ci/speed`. `actionlint`, `task test` with Postgres, Kafka and Redis,
+`task lint`, the web production build, the reporter mock eval, both x64 isolation scripts with
+prebuilt images, and `deploy/deploy_test.sh` passed.
+The pinned filter returned no areas for a docs-only Git diff. Workflow checks selected just
+`changes`, `secrets`, and `ci-ok` for docs-only PRs and every job on main, and rejected failed or
+cancelled dependencies and skipped change detection. After `ci-ok` appears on a GitHub PR,
+replace `go`, `contracts`, and `secrets` in the `protect-main` required checks with `ci-ok`.
+Hosted timings and the GHCR cache export are pending a run of the new workflow.

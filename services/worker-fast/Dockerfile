@@ -2,6 +2,7 @@ FROM golang:1.27-alpine AS build
 WORKDIR /src
 ENV CGO_ENABLED=0
 COPY go.* ./
+RUN go mod download
 COPY internal ./internal
 COPY services/worker-fast ./services/worker-fast
 RUN go build -trimpath -ldflags="-s -w" -o /out/worker-fast ./services/worker-fast/cmd/worker-fast

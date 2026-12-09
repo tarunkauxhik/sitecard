@@ -4,6 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1
 project="sitecard-browser-test-$$"
+build=--build
+if [[ ${1:-} == --prebuilt ]]; then
+  # Compose uses the project and service names for images without an explicit tag.
+  project=sitecard-ci
+  docker image inspect "$project-egress-proxy" "$project-chrome" "$project-worker-browser" >/dev/null
+  build=--no-build
+fi
 override=$(mktemp)
 compose_override=$override
 if command -v cygpath >/dev/null; then
@@ -31,7 +38,7 @@ services:
     image: busybox:1.37.0
     command: [httpd, -f, -p, '8090']
 YAML
-"${compose[@]}" up --detach --build --wait --wait-timeout 180 worker-browser postgres redis api-fixture
+"${compose[@]}" up --detach "$build" --wait --wait-timeout 180 worker-browser postgres redis api-fixture
 
 ip_on() {
   docker inspect --format "{{(index .NetworkSettings.Networks \"${project}_$2\").IPAddress}}" \

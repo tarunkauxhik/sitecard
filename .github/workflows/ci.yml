@@ -5,11 +5,79 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      areas: ${{ steps.filter.outputs.changes }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect changed areas
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          # Git diff covers large PRs beyond the API's changed-file limit.
+          token: ''
+          filters: |
+            go:
+              - 'go.mod'
+              - 'go.sum'
+              - 'go.work'
+              - 'go.work.sum'
+              - '**/*.go'
+              - 'cmd/**'
+              - 'internal/**'
+              - 'pkg/**'
+              - 'services/api/**'
+              - 'services/aggregator/**'
+              - 'services/worker-fast/**'
+              - 'compose.yaml'
+              - '.dockerignore'
+            contracts:
+              - 'contracts/**'
+            web:
+              - 'web/**'
+              - '.nvmrc'
+            worker-browser:
+              - 'services/worker-browser/**'
+              - '.dockerignore'
+              - '.nvmrc'
+            ai-reporter:
+              - 'services/ai-reporter/**'
+              - '.nvmrc'
+            egress-proxy:
+              - 'services/egress-proxy/**'
+            chrome:
+              - 'services/chrome/**'
+            deploy:
+              - 'deploy/**'
+              - 'compose.yaml'
+            workflows:
+              - '.github/workflows/**'
+              - '.github/actions/**'
+      - name: Select full CI on main
+        if: github.event_name == 'push'
+        run: echo 'Running every job on main.'
+
   go:
+    needs: changes
+    if: >-
+      github.event_name == 'push' ||
+      contains(fromJSON(needs.changes.outputs.areas), 'go') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'contracts') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'workflows')
     runs-on: ubuntu-24.04-arm
     env:
       TEST_DATABASE_URL: postgres://sitecard:sitecard_test@localhost:5432/sitecard_test?sslmode=disable
@@ -39,8 +107,8 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
       - name: Lint
@@ -55,13 +123,18 @@ jobs:
         run: go test ./...
 
   contracts:
+    needs: changes
+    if: >-
+      github.event_name == 'push' ||
+      contains(fromJSON(needs.changes.outputs.areas), 'contracts') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'workflows')
     runs-on: ubuntu-24.04-arm
     defaults:
       run:
         working-directory: contracts
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - name: Install dependencies
@@ -70,13 +143,19 @@ jobs:
         run: npm test
 
   web:
+    needs: changes
+    if: >-
+      github.event_name == 'push' ||
+      contains(fromJSON(needs.changes.outputs.areas), 'web') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'contracts') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'workflows')
     runs-on: ubuntu-24.04-arm
     defaults:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -95,32 +174,61 @@ jobs:
   secrets:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   egress-proxy:
+    needs: changes
+    if: >-
+      github.event_name == 'push' ||
+      contains(fromJSON(needs.changes.outputs.areas), 'egress-proxy') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'deploy') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'workflows')
+    permissions:
+      contents: read
+      packages: read
     strategy:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
-      - name: Build proxy and test browser network isolation
-        run: bash deploy/egress_test.sh
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Sign in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Build test proxy
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: services/egress-proxy
+          load: true
+          tags: sitecard-ci-egress-proxy
+          cache-from: type=registry,ref=ghcr.io/tarunkauxhik/sitecard-egress-proxy:buildcache
+      - name: Test browser network isolation
+        run: bash deploy/egress_test.sh --prebuilt
 
   worker-browser:
+    needs: changes
+    if: >-
+      github.event_name == 'push' ||
+      contains(fromJSON(needs.changes.outputs.areas), 'worker-browser') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'contracts') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'workflows')
     runs-on: ubuntu-24.04-arm
     defaults:
       run:
         working-directory: services/worker-browser
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -131,24 +239,71 @@ jobs:
       - run: npm test
 
   browser-isolation:
+    needs: changes
+    if: >-
+      github.event_name == 'push' ||
+      contains(fromJSON(needs.changes.outputs.areas), 'chrome') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'egress-proxy') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'deploy') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'worker-browser') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'contracts') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'workflows')
+    permissions:
+      contents: read
+      packages: read
     strategy:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
-      - name: Build and run Chrome, verify isolation and Kafka results
-        run: bash deploy/browser_isolation_test.sh
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Sign in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Build test proxy
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: services/egress-proxy
+          load: true
+          tags: sitecard-ci-egress-proxy
+          cache-from: type=registry,ref=ghcr.io/tarunkauxhik/sitecard-egress-proxy:buildcache
+      - name: Build test Chrome
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: services/chrome
+          load: true
+          tags: sitecard-ci-chrome
+          cache-from: type=registry,ref=ghcr.io/tarunkauxhik/sitecard-chrome:buildcache
+      - name: Build test browser worker
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: services/worker-browser/Dockerfile
+          load: true
+          tags: sitecard-ci-worker-browser
+          cache-from: type=registry,ref=ghcr.io/tarunkauxhik/sitecard-worker-browser:buildcache
+      - name: Verify Chrome isolation and Kafka results
+        run: bash deploy/browser_isolation_test.sh --prebuilt
 
   ai-reporter:
+    needs: changes
+    if: >-
+      github.event_name == 'push' ||
+      contains(fromJSON(needs.changes.outputs.areas), 'ai-reporter') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'contracts') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'workflows')
     runs-on: ubuntu-24.04-arm
     defaults:
       run:
         working-directory: services/ai-reporter
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -168,7 +323,7 @@ jobs:
       packages: write
     strategy:
       matrix:
-        # The browser services and the AI reporter build from their own directory; the rest need the repository root.
+        # The proxy, Chrome and AI reporter can build from their own directories.
         include:
           - service: api
             context: .
@@ -185,23 +340,28 @@ jobs:
           - service: ai-reporter
             context: services/ai-reporter
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - name: Build and publish ${{ matrix.service }} image
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Sign in to GHCR
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SERVICE: ${{ matrix.service }}
-          CONTEXT: ${{ matrix.context }}
-        run: |
-          image="ghcr.io/tarunkauxhik/sitecard-$SERVICE:$GITHUB_SHA"
-          docker build --platform linux/arm64 --file "services/$SERVICE/Dockerfile" --tag "$image" "$CONTEXT"
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker push "$image"
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Build and publish ${{ matrix.service }} image
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: ${{ matrix.context }}
+          file: services/${{ matrix.service }}/Dockerfile
+          platforms: linux/arm64
+          push: true
+          tags: ghcr.io/tarunkauxhik/sitecard-${{ matrix.service }}:${{ github.sha }}
+          cache-from: type=registry,ref=ghcr.io/tarunkauxhik/sitecard-${{ matrix.service }}:buildcache
+          cache-to: type=registry,ref=ghcr.io/tarunkauxhik/sitecard-${{ matrix.service }}:buildcache,mode=max
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [go, contracts, image]
+    needs: [image, web, egress-proxy, worker-browser, browser-isolation]
     runs-on: ubuntu-24.04-arm
     permissions: {}
     concurrency:
@@ -223,3 +383,18 @@ jobs:
             -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -- "deploy@$DEPLOY_HOST" "$GITHUB_SHA"
+
+  ci-ok:
+    if: always()
+    needs: [changes, go, contracts, web, secrets, egress-proxy, worker-browser, browser-isolation, ai-reporter, image, deploy]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check required job results
+        if: >-
+          needs.changes.result != 'success' ||
+          contains(needs.*.result, 'failure') ||
+          contains(needs.*.result, 'cancelled')
+        run: |
+          echo '::error::Change detection did not succeed, or a CI job failed or was cancelled.'
+          exit 1

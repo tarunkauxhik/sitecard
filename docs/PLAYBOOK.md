@@ -88,7 +88,41 @@ keep `main` as the pull request base. Tarun handles every commit and push.
 10. Check the live site; update `docs/STATUS.md`.
 
 Branch names: `feat/`, `fix/`, `chore/`, `docs/`. Commit messages: `feat: ...`, `fix: ...`, `chore: ...`.
-Turn on branch protection for `main` in GitHub settings: require the `ci` check to pass before merging.
+
+### CI checks
+
+Every PR runs `changes`, `secrets` (Gitleaks), and `ci-ok`. The `changes` job uses
+`dorny/paths-filter` to classify the PR's Git diff. Changes under `.github/workflows/` or
+`.github/actions/` run all PR checks. A docs-only PR runs just the three jobs above.
+
+| PR check | Other paths that trigger it |
+| --- | --- |
+| `go` | Go sources and modules, `cmd/`, `internal/`, `pkg/`, Go service directories, `contracts/`, root Compose and Docker ignore file |
+| `contracts` | `contracts/` |
+| `web` | `web/`, `contracts/`, `.nvmrc` |
+| `worker-browser` | `services/worker-browser/`, `contracts/`, `.nvmrc`, root Docker ignore file |
+| `ai-reporter` | `services/ai-reporter/`, `contracts/`, `.nvmrc` |
+| `egress-proxy` | `services/egress-proxy/`, root Compose, `deploy/` |
+| `browser-isolation` | `services/chrome/`, proxy and browser-worker inputs, root Compose, `deploy/` |
+
+Both isolation jobs run on x64 and ARM64. Buildx loads each test image once, then the scripts
+run Compose with `--no-build`. They import registry cache from GHCR at `sitecard-<image>:buildcache`
+with `packages: read`. Only the main image job gets `packages: write` and exports the cache with
+`mode=max`. The cache is seeded by ARM64 release builds, so x64 can reuse compatible layers.
+
+A push to `main` runs every check regardless of the diff. The deploy waits for all checks and
+all seven image builds. Workflow concurrency groups runs by workflow and ref. New commits to a
+PR cancel its superseded run, while an active main run can finish its deploy.
+
+`ci-ok` waits for every job. It requires `changes` to succeed and fails on any failed or cancelled
+job. In the `protect-main` ruleset, replace `go`, `contracts`, and `secrets` under **Require
+status checks to pass** with `ci-ok` from GitHub Actions once that check has appeared on a PR.
+
+To add an area, add its paths under `changes` in `.github/workflows/ci.yml`. Include shared
+inputs in the affected job conditions. Make the new job depend on `changes`, use the same main
+push and `workflows` conditions as the existing test jobs, and add it to `ci-ok.needs` and the
+deploy dependencies. Pin any actions to full commit SHAs with version comments. Keep the push
+and PR triggers free of path filters so the required check is always reported.
 
 ---
 

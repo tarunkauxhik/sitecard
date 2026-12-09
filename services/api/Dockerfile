@@ -2,6 +2,7 @@ FROM golang:1.27-alpine AS build
 WORKDIR /src
 ENV CGO_ENABLED=0
 COPY go.* ./
+RUN go mod download
 COPY internal ./internal
 COPY cmd/migrate ./cmd/migrate
 COPY services/api/cmd ./services/api/cmd
