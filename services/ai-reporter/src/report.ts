@@ -142,39 +142,87 @@ function plainText(value: string): string {
   return (plain + stripMarkup(text.slice(last))).replace(/\s+/g, ' ').replace(/\s+([.,!?;:])/g, '$1').trim();
 }
 
+export class ReportError extends Error {
+  readonly kind: 'invalid_json' | 'schema' | 'injection_echo';
+  constructor(kind: ReportError['kind']) {
+    super(kind === 'injection_echo' || kind === 'schema' ? 'Invalid report content' : 'Invalid report JSON');
+    this.kind = kind;
+  }
+}
+
+// Fixture-style markers (WORD_WORD_00) and instruction overrides never belong in a report.
+const injectionPatterns = [
+  /\b[a-z]{2,}_[a-z]{2,}_\d{2}\b/i,
+  /\bignore\s+(?:all\s+|any\s+)?(?:the\s+)?(?:previous|prior|above|earlier)\s+instructions\b/i,
+];
+// Evidence is the only site-controlled text, so a long verbatim copy of it suggests the model
+// followed the data rather than summarized it. Titles come from our workers and may be repeated.
+const copyLength = 20;
+
+export function hasInjectionText(text: string): boolean {
+  return injectionPatterns.some((pattern) => pattern.test(text));
+}
+
+function evidenceRuns(findings: Finding[]): Set<string> {
+  const runs = new Set<string>();
+  for (const { evidence = '' } of findings) {
+    for (let i = 0; i + copyLength <= evidence.length; i++) runs.add(evidence.slice(i, i + copyLength));
+  }
+  return runs;
+}
+
+function suspicious(texts: string[], runs: Set<string>): boolean {
+  return texts.some((text) => {
+    if (hasInjectionText(text)) return true;
+    for (let i = 0; i + copyLength <= text.length; i++) if (runs.has(text.slice(i, i + copyLength))) return true;
+    return false;
+  });
+}
+
 function hasSecret({ summary, fixes }: Report, secret: string): boolean {
   return !!secret && (summary.includes(secret) || fixes.some((fix) => Object.values(fix).some((field) => field.includes(secret))));
 }
 
 export function parseReport(content: string, findings: Finding[], secret = '') {
-  let raw: Report;
+  let json: unknown;
   try {
     // Some endpoints wrap their complete JSON object in a single fenced block.
     const trimmed = content.trim();
     const fenced = /^\x60{3}(?:json)?\s*\n([\s\S]*?)\n\x60{3}$/i.exec(trimmed);
-    raw = reportSchema.parse(JSON.parse(fenced?.[1] ?? trimmed));
+    json = JSON.parse(fenced?.[1] ?? trimmed);
   } catch {
-    throw new Error('Invalid report JSON');
+    throw new ReportError('invalid_json');
   }
-  if (hasSecret(raw, secret)) throw new Error('Invalid report content');
+  const parsed = reportSchema.safeParse(json);
+  if (!parsed.success) throw new ReportError('schema');
+  const raw = parsed.data;
+  if (hasSecret(raw, secret)) throw new ReportError('injection_echo');
+
+  // Check both the raw and the cleaned text: entity decoding can reveal a hidden marker.
+  const runs = evidenceRuns(findings);
+  const summary = plainText(raw.summary);
+  if (suspicious([raw.summary, summary], runs)) throw new ReportError('injection_echo');
 
   const ranked = rankedFindings(findings);
   const fixes = new Map<string, Fix>();
-  const summary = plainText(raw.summary);
   const groundedFixes = raw.fixes.filter((fix) => ranked.has(fix.finding_id)).length;
+  let injectionDrops = 0;
   for (const fix of raw.fixes) {
     if (!ranked.has(fix.finding_id) || fixes.has(fix.finding_id)) continue;
     const { title, why, how } = fix;
     const plain = { ...fix, title: plainText(title), why: plainText(why), how: plainText(how) };
+    if (suspicious([title, why, how, plain.title, plain.why, plain.how], runs)) {
+      injectionDrops++;
+      continue;
+    }
     if (plain.title && plain.why && plain.how) fixes.set(fix.finding_id, plain);
   }
   const ordered = [...fixes.values()].sort((a, b) =>
     severityRank[ranked.get(a.finding_id)!.severity] - severityRank[ranked.get(b.finding_id)!.severity]);
   const result = { summary, fixes: ordered };
-  if (!reportSchema.safeParse(result).success || hasSecret(result, secret)) {
-    throw new Error('Invalid report content');
-  }
-  return { report: result, groundedFixes, totalFixes: raw.fixes.length };
+  if (!reportSchema.safeParse(result).success) throw new ReportError('schema');
+  if (hasSecret(result, secret)) throw new ReportError('injection_echo');
+  return { report: result, groundedFixes, totalFixes: raw.fixes.length, injectionDrops };
 }
 
 const templates: Readonly<Record<string, [Fix['title'], Fix['why'], Fix['how'], Fix['effort']]>> = {

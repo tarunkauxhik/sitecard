@@ -151,18 +151,29 @@ Done:
   turning the LLM on later, and switching it off fast. Local `.env.local` files need
   `LLM_ENABLED=true` to keep calling the endpoint.
 
+- Step 4 task 3 is implemented on `fix/ai-eval`. The last real eval (40% valid JSON, 0% injection
+  resistance, 133 ms p50) failed mostly on calls that failed at once with no retry. The client now
+  retries once after 429, 5xx and network errors within the 15 s budget, and failures carry a
+  category without content. `parseReport` drops fixes and rejects summaries that copy 20+
+  characters of evidence or carry a marker or an instruction override. The eval records one
+  outcome per scan, scores injection resistance only over valid answers, compares models with
+  `--models`, and `--check` enforces the pass bar in `PLAN.md` section 9. The real eval has not
+  been rerun yet.
+
 Next:
 
-1. Before merging `feat/ai-prod`, create `ai-reporter.env` on the VM and install the new
+1. Run the real eval with `--check` (see `PLAN.md` section 9) and read the outcome counts. Fix
+   what they show before turning `LLM_ENABLED` on.
+2. Before merging `feat/ai-prod`, create `ai-reporter.env` on the VM and install the new
    `deploy.sh` (`PLAYBOOK.md` section 6, "AI reporter in production"). After the merge, make the
    `sitecard-ai-reporter` package public if the pull fails, and check `"llm":"off"`. Turn the LLM
    on later with the same section.
-2. Run stage A of the browser rollout from `PLAYBOOK.md` section 6 on the VM, then stage B, and
+3. Run stage A of the browser rollout from `PLAYBOOK.md` section 6 on the VM, then stage B, and
    verify that a real scan shows Performance and the screenshot.
-3. Implement queue position from `PLAN.md` section 11.
-4. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
+4. Implement queue position from `PLAN.md` section 11.
+5. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
    `PLAYBOOK.md` section 6, VM setup step 9.
-5. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
+6. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
 
 Open problems:
 
@@ -263,3 +274,9 @@ setting, or an invalid cap returns fallback recommendations without a fetch, and
 switch on with all settings calls the endpoint once. The web tests fail under Git Bash with
 "failed to find the current suite" because the `/c/` working directory loads vitest twice.
 Run them from PowerShell. Nothing was run on the VM.
+
+Verification (2026-12-09), `fix/ai-eval`. In `services/ai-reporter`: lint, typecheck, `npm test`
+(62 passed, the 2 Redis and Postgres integration tests skipped without `TEST_*` URLs) and
+`npm run eval:mock` (25 scans all `ok`, pass bar PASS) passed. Against a closed loopback port,
+`--check` recorded 25 `network` outcomes after one retry each and exited 1. The real eval was
+not run.

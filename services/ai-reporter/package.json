@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test",
     "eval": "node --env-file-if-exists=.env.local evals/run.ts",
-    "eval:mock": "node evals/run.ts --mock"
+    "eval:mock": "node evals/run.ts --mock --check"
   },
   "dependencies": {
     "@confluentinc/kafka-javascript": "1.11.1",
