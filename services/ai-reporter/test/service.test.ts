@@ -119,7 +119,7 @@ test('retries invalid answers once with the original findings and a JSON-only no
     });
     const generated = await createReporter({ chat, admit: async () => ++slots > 0, log: (metrics) => { logs.push(metrics); } })(findings);
     assert.equal(generated.source, 'llm');
-    assert.deepEqual(generated.report, { ...report, summary: 'Set a content policy.' });
+    assert.deepEqual(generated.report, report);
     assert.equal(requests.length, 2);
     assert.equal(slots, 2);
     assert.equal(signals[1], signals[0]);
@@ -307,9 +307,30 @@ test('identical findings hit the cache before taking another quota slot', async 
   assert.equal(slots, 1);
 });
 
-test('leads with the first template when all proposed fixes are dropped', async () => {
+test('keeps substantive warning-only summaries on generation and cache hits', async () => {
+  for (const [summary, expected] of [
+    ['Add a content policy. Test it before enforcement.', 'Add a content policy. Test it before enforcement.'],
+    ['No critical findings require remediation. Address six warnings...', 'Address six warnings...'],
+    ['There were no critical findings. Address six warnings. Test the fixes.', 'Address six warnings. Test the fixes.'],
+  ]) {
+    let cached: string | null = null;
+    const chat = client(async () => response(JSON.stringify({ ...report, summary })));
+    const generate = createReporter({ chat, cache: {
+      async get() { return cached; },
+      async put(_key, value) { cached = value; },
+    } });
+    const generated = await generate(findings);
+    assert.equal(generated.source, 'llm');
+    assert.equal(generated.report.summary, expected);
+    assert.deepEqual(await generate(findings), { ...generated, source: 'cache' });
+  }
+});
+
+test('leads with the first template when the absence opening is the entire summary', async () => {
   const secret = 'test-secret-value';
-  const chat = client(async () => response(JSON.stringify({ ...report, fixes: [{ ...report.fixes[0], how: secret }] })), secret);
+  const chat = client(async () => response(JSON.stringify({ ...report,
+    summary: 'There were no critical findings', fixes: [{ ...report.fixes[0], how: secret }],
+  })), secret);
   const result = await createReporter({ chat })(findings);
   assert.equal(result.source, 'fallback');
   assert.equal(result.report.summary, 'Add a content security policy.');
