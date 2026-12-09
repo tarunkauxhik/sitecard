@@ -76,14 +76,14 @@ per line. Let narrow screens wrap naturally.
 Wide layout. Bracketed report values indicate where data from a public scan goes.
 
 ```text
-Sitecard
+Sitecard                                                               GitHub
 
 A grade for any website,                 Sample report
 with the fixes behind it.                +------------------------------+
                                          | [Grade]   Site grade         |
-Scan security headers, SSL and DNS,      |           [Score] / 100      |
-site software, and performance when     |           [Host]             |
-available.                              |           Issued [date]      |
+Checks security headers, SSL and DNS,    |           [Score] / 100      |
+the software a site runs on,            |           [Host]             |
+and page speed.                         |           Issued [date]      |
                                          |           Report [ID]        |
 Website address                          +------------------------------+
 [example.com             ] [Scan site]   [Severity + finding 1]
@@ -111,7 +111,7 @@ GitHub
 Single-column layout.
 
 ```text
-Sitecard
+Sitecard              GitHub
 
 A grade for any website,
 with the fixes behind it.
@@ -119,8 +119,8 @@ with the fixes behind it.
 
 Website address
 [example.com              ]
-[Scan site                ]
 Try example.com or github.com
+[Scan site                ]
 
 Sample report
 +--------------------------+
@@ -143,12 +143,18 @@ How a scan works
 GitHub
 ```
 
-Use a left-aligned, approximately 7:5 split where both columns fit (start at 56rem). Keep the DOM
-in reading order with the form before the sample. At narrow widths, stack the button under the input
-when needed and the sample below the whole form. The two example hosts are buttons that fill the
-input and return focus to it. The user chooses “Scan site” to submit. Keep the label visible and
-accept a bare hostname or a full public URL. Show “Scanning…” during submission and put any error
-below the field, associated with the input.
+The header, hero, checks, scan steps, and footer share a 72rem container and the same gutters.
+Use a left-aligned, approximately 7:5 split where both columns fit (start at 56rem). The featured
+Security headers panel spans the full content grid. Keep the form before the sample in reading
+order. At narrow widths, stack the button under the input group and the sample below the form.
+
+The two example hosts are buttons that fill the input and return focus to it. Place the examples
+8–12px below the field. Show an error between the input and examples only when present, and
+associate it with the input. The user chooses “Scan site” to submit. Keep the label visible and
+accept a bare hostname or a full public URL. Show “Scanning…” during submission.
+
+Put the GitHub link on the right of the header. The “How it works” link points to
+`/how-it-works` and stays hidden until the page ships.
 
 The sample comes from a completed local Sitecard scan of the public host `example.com`. Report
 `ce44cc3f-6234-497b-a753-165104c0bf2c` finished on 9 December 2026 (UTC) and returned a C (70/100),
@@ -161,8 +167,9 @@ in a server component, with no live request or screenshot in the hero.
 “What it checks” is a list with Security headers given more room for its explanation. Give each
 check one actual result and a short explanation of what it shows. Draw from the featured scan
 where possible and record another real source where a result is missing. Include a screenshot from
-the browser run in the Performance row with its source host and date. Keep each check’s title and
-example distinct through content and hierarchy. The landing list stays readable without JavaScript.
+the browser run in a simple phone-width frame in the Performance row and name its source host.
+The sample card records the date. Keep each check’s title and example distinct through content and
+hierarchy. The landing list stays readable without JavaScript.
 
 Use the privacy line “We store the website address without its query string and the scan results,
 including screenshots when captured. We don’t sell your data.” Link “GitHub” to the Sitecard
@@ -310,7 +317,7 @@ the scan. Wait a few seconds and try again.”
 - Meet WCAG 2.2 AA in both themes. Support keyboard use and visible, unobscured focus, with
   44px minimum interactive targets for controls and standalone links. Wrap long hostnames,
   findings, and evidence and verify both pages at 320px without page-level horizontal scrolling.
-- Reserve space for the placard states, inline form error, and media. Use a stable image aspect
+- Reserve space for the placard states and media. Use a stable image aspect
   ratio, avoid font-driven reflow, and check for layout shift during loads and hydration.
   Keep the landing primarily server components and use client code for form interactions.
 - Run Lighthouse on `/` from a local production build and report Performance, Accessibility,

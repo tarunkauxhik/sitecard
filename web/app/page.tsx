@@ -25,7 +25,7 @@ export default function Home() {
             A grade for any website, with the fixes behind it.
           </h1>
           <p className="mt-4 max-w-[65ch] text-label leading-normal text-pretty text-muted">
-            Scan security headers, SSL and DNS, site software, and performance when available.
+            Checks security headers, SSL and DNS, the software a site runs on, and page speed.
           </p>
           <ScanForm />
         </div>
@@ -45,7 +45,7 @@ export default function Home() {
         </section>
       </div>
 
-      <section aria-labelledby="what-it-checks" className="mt-16 max-w-4xl sm:mt-20">
+      <section aria-labelledby="what-it-checks" className="mt-16 sm:mt-20">
         <h2 id="what-it-checks" className="text-section font-semibold tracking-tight">What it checks</h2>
         <dl className="mt-5">
           <div className="grid gap-x-6 gap-y-2 bg-surface p-4 sm:grid-cols-[12rem_minmax(0,1fr)] sm:p-6">
@@ -70,13 +70,15 @@ export default function Home() {
             <dt className="font-semibold">Performance</dt>
             <dd>
               <p className="text-muted">Lighthouse scored this page <span className="font-semibold tabular-nums">{sample.performance}/100</span>.</p>
-              <figure className="mt-4 flex flex-wrap items-start gap-3">
-                {/* The captured asset is already a 19 KB JPEG with a fixed aspect ratio. */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src="/example-com-scan.jpg" width={250} height={498} loading="lazy" decoding="async"
-                  alt="Example Domain page as captured in the Sitecard browser scan"
-                  className="h-auto w-28" />
-                <figcaption className="max-w-[33ch] text-meta text-muted">
+              <figure className="mt-4 w-full max-w-[16.625rem]">
+                <div className="bg-surface p-2">
+                  {/* The captured asset is already a 19 KB JPEG with a fixed aspect ratio. */}
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src="/example-com-scan.jpg" width={250} height={498} loading="lazy" decoding="async"
+                    alt="Example Domain page as captured in the Sitecard browser scan"
+                    className="h-auto w-full" />
+                </div>
+                <figcaption className="mt-2 text-meta text-muted">
                   Screenshot from the browser run for example.com.
                 </figcaption>
               </figure>
@@ -85,9 +87,9 @@ export default function Home() {
         </dl>
       </section>
 
-      <section aria-labelledby="how-it-works" className="mt-12 max-w-[65ch]">
+      <section aria-labelledby="how-it-works" className="mt-12">
         <h2 id="how-it-works" className="text-section font-semibold tracking-tight">How a scan works</h2>
-        <ol className="mt-4 list-decimal space-y-3 pl-6 marker:font-extrabold">
+        <ol className="mt-4 list-decimal space-y-3 pl-6 marker:font-extrabold [&>li]:max-w-[65ch]">
           <li className="pl-2">Submit a public website address.</li>
           <li className="pl-2">Sitecard sends the checks to workers through Kafka.</li>
           <li className="pl-2">Sitecard combines the results and issues a grade when it has enough data.</li>

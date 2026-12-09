@@ -81,6 +81,10 @@ body {
   .site-link {
     @apply text-action underline underline-offset-4;
   }
+
+  .example-host {
+    @apply inline-flex min-h-11 min-w-11 items-start font-semibold text-ink underline underline-offset-4;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {

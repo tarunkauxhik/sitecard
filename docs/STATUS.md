@@ -378,3 +378,9 @@ the local production `/` scored 100 in Performance, Accessibility, Best Practice
 both themes. LCP was 0.77 s in light mode and 0.76 s in dark mode, with zero CLS and 149,976 bytes
 of initial JavaScript transferred in each. Next, review the branch and verify telemetry on a Vercel
 deployment with platform system environment variables exposed.
+
+Landing visual follow-up (2026-12-10), `feat/ui`. Chrome confirmed the shared content edges and
+10px example hint gap in dark desktop mode, a 250px sample screenshot, and no overflow at 320px.
+The “How it works” header link stays hidden until `/how-it-works` ships in part 2. `task test`,
+`task lint`, and the production build passed. Lighthouse on the final build scored 100 in all
+four categories in both themes, with zero layout shift and 149,966 bytes of initial JavaScript.
