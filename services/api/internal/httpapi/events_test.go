@@ -114,7 +114,7 @@ func (s eventAIStore) GetAI(context.Context, string) (json.RawMessage, error) {
 
 func TestScanAIUpdatesAfterCompletion(t *testing.T) {
 	var ready atomic.Bool
-	completed := time.Now().Add(-27 * time.Second)
+	completed := time.Now().Add(-42 * time.Second)
 	messages := make(chan *redis.Message, 1)
 	store := eventAIStore{fakeStore: fakeStore{get: func(context.Context, string) (db.Scan, error) {
 		return db.Scan{ID: eventScanID, Status: "done", CompletedAt: &completed}, nil

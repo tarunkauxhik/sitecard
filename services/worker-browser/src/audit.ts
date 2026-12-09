@@ -11,7 +11,7 @@ export const lighthouseFlags = {
   logLevel: 'silent', formFactor: 'mobile',
   onlyAudits: ['largest-contentful-paint', 'cumulative-layout-shift', 'total-blocking-time',
     'first-contentful-paint', 'speed-index', 'final-screenshot'],
-  throttlingMethod: 'simulate', disableFullPageScreenshot: true, maxWaitForFcp: 18_000, maxWaitForLoad: 20_000,
+  throttlingMethod: 'simulate', disableFullPageScreenshot: true, maxWaitForFcp: 10_000, maxWaitForLoad: 15_000,
 } satisfies Flags;
 
 export async function auditPage(url: string, page: Page): Promise<ScanOutcome> {

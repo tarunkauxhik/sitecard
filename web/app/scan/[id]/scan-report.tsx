@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { aiPendingUntil, ApiError, type CheckResult, FINAL_STATUSES, getScan, NETWORK_MESSAGE, reportChecks, type Scan, scanReportPath, type ScanStatus, startScan } from "../../../lib/api";
+import { aiPendingUntil, AI_WAIT_MS, ApiError, type CheckResult, FINAL_STATUSES, getScan, NETWORK_MESSAGE, reportChecks, type Scan, scanReportPath, type ScanStatus, startScan } from "../../../lib/api";
 import { evidenceText, findingAnchor, groupFindings, groupTechFindings } from "../../../lib/findings";
 import { watchScan } from "../../../lib/scan-progress";
 import { BrowserSkipped, ScreenshotSection } from "./browser-checks";
@@ -40,6 +40,8 @@ const SEVERITY_STYLE = {
   pass: { label: "Pass", className: "text-pass" },
 } as const;
 
+const AI_POLL_INTERVAL_MS = 3_000;
+
 export function ScanReport({ id, cached, freshDenied }: { id: string; cached: boolean; freshDenied: boolean }) {
   const router = useRouter();
   const [scan, setScan] = useState<Scan | null>(null);
@@ -55,19 +57,46 @@ export function ScanReport({ id, cached, freshDenied }: { id: string; cached: bo
     }
     if (!cached) return watchScan(id, accept, setError, () => setGaveUp(true));
     const controller = new AbortController();
-    let stopWaiting: (() => void) | undefined;
     getScan(id, controller.signal).then((next) => {
-      if (controller.signal.aborted) return;
-      if (aiPendingUntil(next) !== undefined) stopWaiting = watchScan(id, accept, setError, () => setGaveUp(true), next);
-      else accept(next);
+      if (!controller.signal.aborted) accept(next);
     }, (err: unknown) => {
       if (!controller.signal.aborted) setError(err instanceof ApiError ? err.message : NETWORK_MESSAGE);
     });
-    return () => {
-      controller.abort();
-      stopWaiting?.();
-    };
+    return () => controller.abort();
   }, [id, cached]);
+
+  const reportId = id.toLowerCase();
+  const recommendationsUntil = scan?.scan_id === reportId ? aiPendingUntil(scan) : undefined;
+  useEffect(() => {
+    if (recommendationsUntil === undefined) return;
+    const now = Date.now();
+    const expiresAt = Math.min(recommendationsUntil, now + AI_WAIT_MS);
+    const controller = new AbortController();
+    let inFlight = false;
+
+    const interval = setInterval(async () => {
+      if (inFlight || Date.now() >= expiresAt) return;
+      inFlight = true;
+      try {
+        const next = await getScan(reportId, controller.signal);
+        if (controller.signal.aborted || !next.ai || next.scan_id !== reportId) return;
+        stopPolling();
+        setScan((current) => current?.scan_id === reportId ? { ...current, ai: next.ai } : current);
+      } catch {
+        // The scan is already visible. A failed refresh can wait for the next poll.
+      } finally {
+        inFlight = false;
+      }
+    }, AI_POLL_INTERVAL_MS);
+    const timeout = setTimeout(stopPolling, Math.max(0, expiresAt - now));
+
+    function stopPolling() {
+      clearInterval(interval);
+      clearTimeout(timeout);
+      controller.abort();
+    }
+    return stopPolling;
+  }, [reportId, recommendationsUntil]);
 
   async function scanAgain(url: string) {
     setRefreshing(true);

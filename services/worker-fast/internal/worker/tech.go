@@ -19,6 +19,7 @@ const (
 	techAssetPath
 	techAssetHost
 	techAttribute
+	techGitHubPages
 )
 
 type techSignal struct {
@@ -44,7 +45,7 @@ var techRules = []techRule{
 	}},
 	{"vercel", "Vercel", "Hosting", []techSignal{{source: techHeader, key: "X-Vercel-Id"}}},
 	{"netlify", "Netlify", "Hosting", []techSignal{{source: techHeader, key: "X-Nf-Request-Id"}}},
-	{"github-pages", "GitHub Pages", "Hosting", []techSignal{{source: techHeader, key: "X-Github-Request-Id"}}},
+	{"github-pages", "GitHub Pages", "Hosting", []techSignal{{source: techGitHubPages}}},
 	{"nginx", "nginx", "Server", []techSignal{{source: techHeader, key: "Server", pattern: "nginx"}}},
 	{"apache", "Apache", "Server", []techSignal{{source: techHeader, key: "Server", pattern: "apache"}}},
 	{"litespeed", "LiteSpeed", "Server", []techSignal{{source: techHeader, key: "Server", pattern: "litespeed"}}},
@@ -85,6 +86,7 @@ type techAsset struct {
 }
 
 type techInputs struct {
+	host       string
 	headers    map[string][]string
 	cookies    []string
 	generators []string
@@ -92,8 +94,8 @@ type techInputs struct {
 	attributes map[string]bool
 }
 
-func evaluateTech(headers map[string][]string, cookies []string, body []byte) []Finding {
-	inputs := techInputs{headers: headers, cookies: cookies, attributes: make(map[string]bool)}
+func evaluateTech(host string, headers map[string][]string, cookies []string, body []byte) []Finding {
+	inputs := techInputs{host: host, headers: headers, cookies: cookies, attributes: make(map[string]bool)}
 	inputs.readHTML(body)
 	var findings []Finding
 	for _, rule := range techRules {
@@ -203,6 +205,17 @@ func (in techInputs) match(signal techSignal) (evidence string, versionShown boo
 	case techAttribute:
 		if in.attributes[signal.key] {
 			return "attribute: " + signal.key, false
+		}
+	case techGitHubPages:
+		host := strings.TrimSuffix(strings.ToLower(in.host), ".")
+		if strings.HasSuffix(host, ".github.io") {
+			return "host: " + host, false
+		}
+		server := strings.TrimSpace(strings.Join(in.headers["Server"], ","))
+		requestID := strings.TrimSpace(strings.Join(in.headers["X-Github-Request-Id"], ""))
+		proxyCache := strings.TrimSpace(strings.Join(in.headers["X-Proxy-Cache"], ""))
+		if strings.EqualFold(server, "GitHub.com") && requestID != "" && proxyCache != "" {
+			return "server: GitHub.com; x-github-request-id; x-proxy-cache", false
 		}
 	}
 	return evidence, false

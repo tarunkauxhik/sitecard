@@ -25,16 +25,23 @@ export async function processRecord(value: Buffer | null, delivery: Delivery, sc
 
   const started = performance.now();
   const deadline = Math.min(Date.parse(task.deadline), Date.now() + 45_000);
+  const scanID = task.scan_id;
   let results: Result[] | undefined;
   let published = 0;
   const retryDelays = [100, 400, 1600];
+  function logDuration() {
+    const durationMs = Math.round(performance.now() - started);
+    console.log(JSON.stringify({ msg: 'browser scan duration', scan_id: scanID, duration_ms: durationMs }));
+    return durationMs;
+  }
 
   for (let attempt = 0; ; attempt++) {
     try {
       if (!results) {
         const outcome = deadline <= Date.now() ? siteFailure('timeout') : await scan(task.url, deadline);
+        const durationMs = logDuration();
         results = (['perf', 'screenshot'] as const).map((check) => ({
-          ...outcome[check], version: 1, scan_id: task.scan_id, check, duration_ms: Math.round(performance.now() - started),
+          ...outcome[check], version: 1, scan_id: scanID, check, duration_ms: durationMs,
         }));
       }
       results.forEach(assertResult);
@@ -46,6 +53,7 @@ export async function processRecord(value: Buffer | null, delivery: Delivery, sc
     } catch {
       const delay = retryDelays[attempt];
       if (delay === undefined) {
+        if (!results) logDuration();
         await delivery.deadLetter('Browser worker failed after retries');
         break;
       }

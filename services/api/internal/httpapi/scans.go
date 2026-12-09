@@ -44,7 +44,7 @@ type scanWithAI struct {
 }
 
 func (scan scanWithAI) aiPending() bool {
-	const aiWait = 30 * time.Second
+	const aiWait = 45 * time.Second
 	return scan.AI == nil && scan.CompletedAt != nil && time.Since(*scan.CompletedAt) < aiWait
 }
 

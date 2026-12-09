@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
-import { aiPendingUntil, type Scan } from "../../../lib/api";
+import { aiPendingUntil, AI_WAIT_MS, type Scan } from "../../../lib/api";
 import { findingAnchor } from "../../../lib/findings";
 
 const DOCS_HOSTS = new Set(["developer.mozilla.org", "web.dev", "owasp.org", "letsencrypt.org"]);
@@ -27,7 +27,7 @@ export function RecommendedFixes({ scan }: { scan: Scan }) {
   const [expired, setExpired] = useState<number>();
   useEffect(() => {
     if (deadline === undefined) return;
-    const timer = setTimeout(() => setExpired(deadline), Math.max(0, deadline - Date.now()));
+    const timer = setTimeout(() => setExpired(deadline), Math.min(AI_WAIT_MS, Math.max(0, deadline - Date.now())));
     return () => clearTimeout(timer);
   }, [deadline]);
 

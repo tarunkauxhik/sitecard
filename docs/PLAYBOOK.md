@@ -598,7 +598,7 @@ sudo -u deploy docker stop sitecard-ai-reporter-1
 ```
 
 New scans then finish without recommendations, and the pending message disappears after
-30 seconds. The next deploy starts the reporter again.
+45 seconds. The next deploy starts the reporter again.
 
 ### Frontend on Vercel
 
