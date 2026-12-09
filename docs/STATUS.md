@@ -400,3 +400,8 @@ unissued states when needed. The not-found and runtime-error pages offer a singl
 keyboard focus and layout at 375px, runtime retry, and 1200 × 630 previews. Lighthouse scored 100
 in all four categories in both themes on `/`, with zero layout shift and 149,944 bytes of initial
 JavaScript transferred.
+Follow-up fixes: a plainer site description, a one-day immutable cache for final report previews
+(pending and unavailable previews stay `no-store`), and How it works sections on reliability and
+browser isolation with a link to the source. `task test` (78 web tests) and `task lint` passed. One
+`task test` run failed to load all 13 web suites ("Vitest failed to find the current suite"), then
+passed on rerun; the cause is not known.
