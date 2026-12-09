@@ -1,7 +1,9 @@
 package worker
 
 import (
+	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -19,7 +21,6 @@ func TestTechSignals(t *testing.T) {
 		{slug: "cloudfront", title: "CDN: CloudFront", header: "x-amz-cf-id", value: "request-id"},
 		{slug: "fastly", title: "CDN: Fastly", header: "x-served-by", value: "cache-test"},
 		{slug: "fastly", title: "CDN: Fastly", header: "x-fastly-request-id", value: "request-id"},
-		{slug: "github-pages", title: "Hosting: GitHub Pages", header: "x-github-request-id", value: "request-id"},
 		{slug: "nginx", title: "Server: nginx", header: "server", value: "nginx/1.25.2"},
 		{slug: "apache", title: "Server: Apache", header: "server", value: "Apache/2.4.59 (Unix)"},
 		{slug: "litespeed", title: "Server: LiteSpeed", header: "server", value: "LiteSpeed"},
@@ -53,7 +54,7 @@ func TestTechSignals(t *testing.T) {
 			if tt.header != "" {
 				headers.Set(tt.header, tt.value)
 			}
-			findings := evaluateTech(headers, []string{tt.cookie}, []byte(tt.body))
+			findings := evaluateTech("example.com", headers, []string{tt.cookie}, []byte(tt.body))
 			if len(findings) != 1 {
 				t.Fatalf("want one finding, got %+v", findings)
 			}
@@ -65,10 +66,43 @@ func TestTechSignals(t *testing.T) {
 	}
 }
 
+func TestGitHubPagesSignals(t *testing.T) {
+	pagesHeaders := http.Header{"Server": {"GitHub.com"}, "X-Github-Request-Id": {"request-id"}, "X-Proxy-Cache": {"MISS"}}
+	for _, tt := range []struct {
+		name, finalURL string
+		headers        http.Header
+		wantPages      bool
+	}{
+		{"GitHub application", "https://github.com/", http.Header{"Server": {"github.com"}, "X-Github-Request-Id": {"request-id"}}, false},
+		{"request ID alone", "https://example.com/", http.Header{"X-Github-Request-Id": {"request-id"}}, false},
+		{"Pages headers without the GitHub server", "https://example.com/", http.Header{"X-Github-Request-Id": {"request-id"}, "X-Proxy-Cache": {"MISS"}}, false},
+		{"Pages hostname", "https://Example.github.io./", nil, true},
+		{"Pages hostname lookalike", "https://example.github.io.example.com/", nil, false},
+		{"Pages custom domain", "https://example.com/", pagesHeaders, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			finalRequest, err := http.NewRequest(http.MethodGet, tt.finalURL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := Worker{client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: tt.headers,
+					Body: io.NopCloser(strings.NewReader("")), Request: finalRequest}, nil
+			})}}
+			headers, tech := Result{Status: "ok"}, Result{Status: "ok"}
+			w.checkResponse(t.Context(), "https://redirect.example.com/", &headers, &tech)
+			gotPages := slices.ContainsFunc(tech.Findings, func(f Finding) bool { return f.ID == "tech.github-pages" })
+			if tech.Status != "ok" || gotPages != tt.wantPages {
+				t.Fatalf("Pages detection = %t, want %t, result = %+v", gotPages, tt.wantPages, tech)
+			}
+		})
+	}
+}
+
 func TestTechDeduplicatesAndKeepsGeneratorVersion(t *testing.T) {
 	body := `<meta name=generator content="WordPress"><link href="/wp-content/theme.css">
 <meta name=generator content="WordPress 6.7 ` + strings.Repeat("é", 210) + `">`
-	findings := evaluateTech(nil, []string{"wp-settings-1", "wordpress_logged_in_123"}, []byte(body))
+	findings := evaluateTech("example.com", nil, []string{"wp-settings-1", "wordpress_logged_in_123"}, []byte(body))
 	if len(findings) != 1 || findings[0].Title != "CMS: WordPress (version shown)" {
 		t.Fatalf("expected one versioned WordPress finding, got %+v", findings)
 	}
@@ -82,14 +116,14 @@ func TestTechIgnoresScriptTextAndUnrelatedURLs(t *testing.T) {
 	body := `<script>const template = '<meta name="generator" content="Ghost 5"><div data-reactroot></div>';</script>
 <script src="https://plausible.io.example.org/example.js?url=/_next/&amp;brand=cdn.shopify.com"></script>
 <a href="/wp-content/documentation">Docs</a><!-- <div ng-version="19"></div> -->`
-	findings := evaluateTech(http.Header{"Server": {"not-nginx"}}, []string{"not_php_session"}, []byte(body))
+	findings := evaluateTech("example.com", http.Header{"Server": {"not-nginx"}}, []string{"not_php_session"}, []byte(body))
 	if len(findings) != 1 || findings[0] != (Finding{ID: "tech.none", Severity: "info", Title: "No technologies detected"}) {
 		t.Fatalf("expected a single no-technologies finding, got %+v", findings)
 	}
 }
 
 func TestTechEvidenceOmitsCookieValuesAndURLQuery(t *testing.T) {
-	findings := evaluateTech(nil, []string{"PHPSESSID"}, []byte(`<script src="https://plausible.io/js/script.js?token=private#private"></script>`))
+	findings := evaluateTech("example.com", nil, []string{"PHPSESSID"}, []byte(`<script src="https://plausible.io/js/script.js?token=private#private"></script>`))
 	if len(findings) != 2 {
 		t.Fatalf("want two findings, got %+v", findings)
 	}

@@ -9,3 +9,8 @@ test('runs the five scoring audits and final screenshot', () => {
     'first-contentful-paint', 'speed-index', 'final-screenshot',
   ]);
 });
+
+test('limits the wait for first content and page load', () => {
+  assert.equal(lighthouseFlags.maxWaitForFcp, 10_000);
+  assert.equal(lighthouseFlags.maxWaitForLoad, 15_000);
+});

@@ -55,13 +55,13 @@ export type Scan = {
 };
 
 export const FINAL_STATUSES: ReadonlySet<ScanStatus> = new Set(["done", "partial", "failed"]);
+export const AI_WAIT_MS = 45_000;
 
 export function aiPendingUntil(scan: Scan): number | undefined {
   if (scan.ai !== null || !scan.completed_at || !FINAL_STATUSES.has(scan.status)) return;
-  const completedAt = Date.parse(scan.completed_at);
-  const now = Date.now();
-  const deadline = completedAt + 30_000;
-  return completedAt <= now && now < deadline ? deadline : undefined;
+  const deadline = Date.parse(scan.completed_at) + AI_WAIT_MS;
+  // The API clock can be ahead of the browser clock when the first completion event arrives.
+  return Date.now() < deadline ? deadline : undefined;
 }
 
 // The web app can deploy before the api, so a response may lack expected_checks.

@@ -60,8 +60,9 @@ test('retries our errors three times, then commits only if the DLQ succeeds', as
   assert.equal(calls.includes('commit'), false);
 });
 
-test('resumes publishing after a partial acknowledgment without starting Chrome again', async () => {
+test('resumes publishing after a partial acknowledgment and logs the scan duration once', async (t) => {
   const { calls, delivery, scan, wait } = fakes();
+  const log = t.mock.method(console, 'log', () => {});
   const publish = delivery.publish;
   delivery.publish = async (result) => {
     if (result.check === 'screenshot') {
@@ -72,6 +73,11 @@ test('resumes publishing after a partial acknowledgment without starting Chrome 
   };
   await processRecord(value, delivery, scan, wait);
   assert.deepEqual(calls, ['scan', 'perf:ok', 'retry:100', 'screenshot:ok', 'commit']);
+  assert.equal(log.mock.callCount(), 1);
+  const entry = JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.deepEqual(Object.keys(entry).sort(), ['duration_ms', 'msg', 'scan_id']);
+  assert.equal(entry.scan_id, scanID);
+  assert.ok(Number.isInteger(entry.duration_ms) && entry.duration_ms >= 0);
 });
 
 test('site failures are results and an expired deadline skips Chrome', async () => {

@@ -342,3 +342,18 @@ in both runs. Times cover the browser worker from launch to outcome.
 | vercel.com | 25.0 s, timed out | 26.7 s, performance and screenshot OK |
 | github.com | 25.0 s, timed out | 42.9 s, performance and screenshot OK |
 | example.net | 8.0 s, performance and screenshot OK | 6.5 s, performance and screenshot OK |
+
+Verification (2026-12-09), `fix/ai-live-v2`. A completion timestamp slightly ahead of the browser
+clock reproduced the live report showing Done and closing SSE without any follow-up requests.
+The report now polls every 3 s until recommendations arrive or the 45 s window ends. Both live
+and cached reports use uncached GETs, and the API uses the same pending window. The React regression
+test uses the `jsdom` dev dependency to mount the report and verify that fixes appear when GET
+returns them 12 s after completion.
+
+Lighthouse waits 10 s for first contentful paint and 15 s for page load. Local Docker AMD64 smoke
+tests returned both browser results in 37.5 s for `github.com` and 7.0 s for `example.net`. Each run
+logged `scan_id` and `duration_ms`. The fast worker uses the final hostname or corroborating Pages
+headers for GitHub Pages detection. The regression covers `github.com` and a Pages custom domain.
+`task test` with local Postgres, Kafka and Redis, `task lint`, the web production build and typecheck,
+and the worker-browser checks passed.
+Production ARM timing is pending release verification.

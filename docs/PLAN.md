@@ -243,9 +243,9 @@ Key rules:
   how many checks contributed. Stored reports keep their original score and version.
 - **Live progress:** the aggregator and AI reporter send best-effort Redis notifications after commits.
   The SSE route subscribes before reading its snapshot, sends fresh Postgres state on notifications,
-  and checks Postgres every 5 s. The API and web report wait up to 30 s after scan completion for
-  recommendations. Each stream has a 55 s cap. The web uses uncached GETs if SSE is unavailable
-  or recommendations are still pending after 10 s.
+  and checks Postgres every 5 s. The web watches scan progress through completion. After a finished
+  report shows pending recommendations, the web polls every 3 s for up to 45 s from completion.
+  The polls use uncached GETs and continue if the stream closes. Each stream has a 55 s cap.
 - **Coalescing:** Redis reserves an in-flight key with `SET … NX EX 60`. The API confirms the
   referenced row in Postgres and retries a missing row for up to 500 ms while the creator commits.
   Postgres enforces one queued or running scan per URL hash, including during Redis outages.
@@ -359,7 +359,7 @@ remain available by ID. The aggregator releases the in-flight key after any term
 the API releases its claim if creation fails.
 Both use an atomic compare-and-delete so an older request cannot remove a newer claim.
 GET responses for finished scans use `Cache-Control: public, max-age=60`. Queued and running
-scans and scans awaiting the AI report within the 30 s window use `Cache-Control: no-store`.
+scans and scans awaiting the AI report within the 45 s window use `Cache-Control: no-store`.
 The web report shows the cached completion age and offers
 “Scan again”. Coalesced submissions open the usual live report.
 
@@ -394,8 +394,9 @@ would add rebuilds and synchronization with completed scans.
   published rows older than 24 h once an hour.
 - `worker-browser` handles one task at a time. It publishes separate `perf` and `screenshot` results
   keyed by scan ID. Lighthouse uses simulated mobile throttling and runs just the five scoring
-  audits and `final-screenshot`. The screenshot
-  comes from the same navigation and is included only when the JPEG is at most 800 px wide and its
+  audits and `final-screenshot`. It waits up to 10 s for first contentful paint and 15 s for page
+  load. The worker logs the scan ID and duration in milliseconds. The screenshot comes from the
+  same navigation and is included only when the JPEG is at most 800 px wide and its
   data URL fits in 200 KB. If the final document matches a vendor challenge, both browser checks
   report `blocked`, and the performance result names the vendor for the report notice. Both results
   must pass the shared result schema.
@@ -558,9 +559,8 @@ ADRs live in `docs/adr/`. Planned:
   `LLM_MODEL` or `LLM_API_KEY` missing, the reporter stores fallback recommendations and never
   calls the endpoint. Production starts off; `PLAYBOOK.md` section 6 turns it on.
 - Production uses the ARM64 reporter image and a per-service VM env file. The web report shows
-  recommendations above the scan details. It waits up to 30 s after scan completion. Each stream
-  has a 55 s cap. The web reconnects once while recommendations are pending and polls if SSE
-  closes again or recommendations are still pending after 10 s. Recommendation GETs use
+  recommendations above the scan details. A finished live or cached report polls every 3 s while
+  recommendations are pending, for at most 45 s after scan completion. Recommendation GETs use
   `cache: "no-store"`.
 - Run `npm run eval -- --check` in `services/ai-reporter` to send the 25 anonymized findings fixtures
   to the configured endpoint. Sequential calls wait 1 s between fixtures. Pass `--delay ms` to

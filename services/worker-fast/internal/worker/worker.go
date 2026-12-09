@@ -54,6 +54,7 @@ type fetchedResponse struct {
 	cookieNames []string
 	body        []byte
 	scheme      string
+	host        string
 	statusCode  int
 }
 
@@ -115,7 +116,7 @@ func (w *Worker) checkResponse(ctx context.Context, target string, headers, tech
 			Title: fmt.Sprintf("Bot protection blocked the scan (%s)", vendor), Evidence: vendor}}
 	} else {
 		headers.Findings = evaluate(response.headers, response.scheme)
-		tech.Findings = evaluateTech(response.headers, response.cookieNames, response.body)
+		tech.Findings = evaluateTech(response.host, response.headers, response.cookieNames, response.body)
 		if response.statusCode >= 500 && response.statusCode < 600 {
 			headers.Status = "failed"
 			headers.Error = fmt.Sprintf("The website returned HTTP %d.", response.statusCode)
@@ -179,11 +180,12 @@ func (w *Worker) fetch(ctx context.Context, target string) (fetchedResponse, err
 	if err != nil {
 		return fetchedResponse{}, fmt.Errorf("read response body: %w", err)
 	}
-	scheme := req.URL.Scheme
+	finalURL := req.URL
 	if resp.Request != nil {
-		scheme = resp.Request.URL.Scheme
+		finalURL = resp.Request.URL
 	}
-	response := fetchedResponse{headers: resp.Header, body: body, scheme: scheme, statusCode: resp.StatusCode}
+	response := fetchedResponse{headers: resp.Header, body: body, scheme: finalURL.Scheme,
+		host: finalURL.Hostname(), statusCode: resp.StatusCode}
 	for _, cookie := range resp.Cookies() {
 		response.cookieNames = append(response.cookieNames, cookie.Name)
 	}

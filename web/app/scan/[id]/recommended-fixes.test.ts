@@ -69,10 +69,10 @@ describe("recommended fixes", () => {
   });
 
   it("shows pending only for recent, explicitly pending reports", () => {
-    expect(render(null, now, now + 29_999)).toContain("Writing recommendations…");
-    expect(render(null, now, now + 30_000)).toBe("");
-    expect(render(null, now + 1000)).toBe("");
+    expect(render(null, now, now + 44_999)).toContain("Writing recommendations…");
+    expect(render(null, now, now + 45_000)).toBe("");
+    expect(render(null, now + 1000)).toContain("Writing recommendations…");
     expect(render(undefined)).toBe("");
-    expect(render(report, now, now + 30_000)).toContain("Recommended fixes");
+    expect(render(report, now, now + 45_000)).toContain("Recommended fixes");
   });
 });
