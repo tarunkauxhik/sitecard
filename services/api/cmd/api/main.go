@@ -72,9 +72,15 @@ func main() {
 			os.Exit(1)
 		}
 		defer store.Close()
-		scanStore = store
+		pool, err := pgxpool.New(ctx, dsn)
+		if err != nil {
+			logger.Error("configure AI report storage")
+			os.Exit(1)
+		}
+		defer pool.Close()
+		scanStore = scanReportStore{Store: store, pool: pool}
 		if brokers := os.Getenv("KAFKA_BROKERS"); brokers != "" {
-			relayDone, err = startRelay(ctx, dsn, brokers, logger)
+			relayDone, err = startRelay(ctx, pool, brokers, logger)
 			if err != nil {
 				logger.Error("configure outbox relay", "err", err)
 				os.Exit(1)
@@ -116,20 +122,14 @@ func main() {
 	logger.Info("api stopped")
 }
 
-func startRelay(ctx context.Context, dsn, brokers string, logger *slog.Logger) (<-chan struct{}, error) {
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		return nil, errors.New("invalid relay database configuration")
-	}
+func startRelay(ctx context.Context, pool *pgxpool.Pool, brokers string, logger *slog.Logger) (<-chan struct{}, error) {
 	publisher, err := kafka.NewPublisher(brokers)
 	if err != nil {
-		pool.Close()
 		return nil, errors.New("invalid relay Kafka configuration")
 	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		defer pool.Close()
 		defer publisher.Close()
 		outbox.New(pool, publisher, logger).Run(ctx)
 	}()

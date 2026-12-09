@@ -141,6 +141,24 @@ jobs:
       - name: Build and run Chrome, verify isolation and Kafka results
         run: bash deploy/browser_isolation_test.sh
 
+  ai-reporter:
+    runs-on: ubuntu-24.04-arm
+    defaults:
+      run:
+        working-directory: services/ai-reporter
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: services/ai-reporter/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run eval:mock
+
   image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [go, contracts, secrets]

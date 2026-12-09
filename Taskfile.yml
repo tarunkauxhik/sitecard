@@ -9,7 +9,7 @@ tasks:
   down:
     desc: Stop local containers (data is kept)
     cmds:
-      - docker compose --profile browser down
+      - docker compose --profile browser --profile ai down
 
   ps:
     desc: Show local containers
@@ -35,6 +35,19 @@ tasks:
   worker-browser:deps:
     internal: true
     dir: services/worker-browser
+    status:
+      - test node_modules/.package-lock.json -nt package-lock.json
+    cmds:
+      - npm ci
+
+  ai-reporter:
+    desc: Start the local AI reporter after applying migrations
+    cmds:
+      - docker compose --profile ai up -d --build ai-reporter
+
+  ai-reporter:deps:
+    internal: true
+    dir: services/ai-reporter
     status:
       - test node_modules/.package-lock.json -nt package-lock.json
     cmds:
@@ -74,7 +87,7 @@ tasks:
       - docker compose exec -T -e 'KAFKA_HEAP_OPTS=-Xms32m -Xmx128m' kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server 127.0.0.1:9092 --topic {{.TOPIC | shellQuote}}
 
   test:
-    desc: Run Go, contract, web and browser worker tests (same as CI)
+    desc: Run Go, contract, web and worker tests (same as CI)
     cmds:
       - go test ./...
       - npm ci --prefix contracts
@@ -83,6 +96,8 @@ tasks:
       - npm test --prefix web
       - task: worker-browser:deps
       - npm test --prefix services/worker-browser
+      - task: ai-reporter:deps
+      - npm test --prefix services/ai-reporter
 
   lint:
     desc: Static checks (same as CI)
@@ -93,3 +108,6 @@ tasks:
       - task: worker-browser:deps
       - npm run lint --prefix services/worker-browser
       - npm run typecheck --prefix services/worker-browser
+      - task: ai-reporter:deps
+      - npm run lint --prefix services/ai-reporter
+      - npm run typecheck --prefix services/ai-reporter

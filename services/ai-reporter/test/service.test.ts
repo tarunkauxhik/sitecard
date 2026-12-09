@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { ChatClient } from '../src/llm.ts';
+import { buildPrompt } from '../src/report.ts';
+import type { Finding, Report } from '../src/report.ts';
+import { createReporter, createHandler } from '../src/service.ts';
+import type { ReportRecord } from '../src/service.ts';
+
+const findings: Finding[] = [{ id: 'headers.csp_missing', severity: 'warning', title: 'Missing CSP' }];
+const report: Report = { summary: 'Review your content policy.', fixes: [{
+  finding_id: findings[0].id, title: 'Set a content policy', why: 'Reduce script risk', how: 'Test a report-only policy', effort: 'low',
+}] };
+const response = (content = JSON.stringify(report)) => Response.json({
+  choices: [{ message: { content } }], usage: { prompt_tokens: 111, completion_tokens: 77 },
+});
+const completion = { version: 1 as const, scan_id: '0542dee4-6893-46e3-858f-ce12a8375d66',
+  status: 'done' as const, completed_at: '2026-12-09T00:00:00Z' };
+
+function client(fetcher: typeof fetch, key = '') {
+  return new ChatClient({ baseURL: 'https://llm.example.com/v1', model: 'your-model', apiKey: key }, fetcher);
+}
+
+test('uses JSON mode, falls back when unsupported, and budgets each HTTP request', async () => {
+  const bodies: Record<string, unknown>[] = [];
+  let slots = 0;
+  const chat = client(async (url, options) => {
+    assert.equal(String(url), 'https://llm.example.com/v1/chat/completions');
+    assert.equal(options?.redirect, 'error');
+    bodies.push(JSON.parse(String(options?.body)));
+    if (bodies.length === 1) return Response.json({ error: { param: 'response_format' } }, { status: 400 });
+    return response();
+  });
+  const admit = async () => { slots++; return true; };
+  const result = await chat.complete(buildPrompt(findings), admit);
+  await chat.complete(buildPrompt(findings), admit);
+  assert.equal(slots, 3);
+  assert.deepEqual(bodies.map((body) => body.response_format), [{ type: 'json_object' }, undefined, undefined]);
+  assert.ok(bodies.every((body) => body.max_tokens === 1600));
+  assert.equal(result.outputTokens, 77);
+});
+
+test('fallback covers endpoint errors, timeouts, invalid responses, and exhausted quota', async (t) => {
+  const cases: Record<string, typeof fetch> = {
+    network: async () => { throw new Error('sensitive network details'); },
+    timeout: async () => { throw new DOMException('Timed out', 'TimeoutError'); },
+    unauthorized: async () => Response.json({}, { status: 401 }),
+    http: async () => Response.json({}, { status: 503 }),
+    invalidEnvelope: async () => Response.json({ choices: [] }),
+    invalidReport: async () => response('{"unexpected":true}'),
+    noValidFix: async () => response(JSON.stringify({ ...report, fixes: [{ ...report.fixes[0], finding_id: 'wrong' }] })),
+    quota: async () => { assert.fail('quota must prevent fetch'); },
+    quotaOffline: async () => { assert.fail('quota failure must prevent fetch'); },
+  };
+  for (const [name, fetcher] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const generate = createReporter({
+        chat: client(fetcher), admit: async () => {
+          if (name === 'quotaOffline') throw new Error('counter failed');
+          return name !== 'quota';
+        },
+      });
+      const result = await generate(findings);
+      assert.equal(result.source, 'fallback');
+      assert.ok(result.report.summary);
+      assert.equal(result.report.fixes[0].finding_id, findings[0].id);
+    });
+  }
+});
+
+test('the production HTTP signal is aborted when the shared deadline expires', async () => {
+  const deadline = new AbortController();
+  const stop = setTimeout(() => deadline.abort(), 5);
+  let signalUsed: AbortSignal | null | undefined;
+  await assert.rejects(client(async (_url, options) => {
+    signalUsed = options?.signal;
+    return new Promise((_, reject) => {
+      signalUsed?.addEventListener('abort', () => reject(signalUsed?.reason), { once: true });
+    });
+  }).complete(buildPrompt(findings), async () => true, deadline.signal), /LLM request failed/);
+  clearTimeout(stop);
+  assert.equal(signalUsed, deadline.signal);
+  assert.equal(signalUsed?.aborted, true);
+});
+
+test('opens after five consecutive failures for 60 seconds and closes after a successful probe', async () => {
+  let now = 1000;
+  let calls = 0;
+  let shouldFail = true;
+  const generate = createReporter({
+    chat: client(async () => { calls++; return shouldFail ? Response.json({}, { status: 500 }) : response(); }),
+    now: () => now,
+  });
+  for (let i = 0; i < 5; i++) assert.equal((await generate(findings)).source, 'fallback');
+  now += 59_999;
+  assert.equal((await generate(findings)).source, 'fallback');
+  assert.equal(calls, 5);
+  shouldFail = false;
+  now++;
+  assert.equal((await generate(findings)).source, 'llm');
+  shouldFail = true;
+  assert.equal((await generate(findings)).source, 'fallback');
+  assert.equal((await generate(findings)).source, 'fallback');
+  assert.equal(calls, 8);
+});
+
+test('falling back at the cap does not open the endpoint circuit breaker', async () => {
+  let admitted = false;
+  const generate = createReporter({ chat: client(async () => response()), admit: async () => admitted });
+  for (let i = 0; i < 6; i++) assert.equal((await generate(findings)).source, 'fallback');
+  admitted = true;
+  assert.equal((await generate(findings)).source, 'llm');
+});
+
+test('identical findings hit the cache before taking another quota slot', async () => {
+  let slots = 0;
+  const data = new Map<string, string>();
+  const generate = createReporter({
+    chat: client(async () => response()),
+    admit: async () => { slots++; return true; },
+    cache: {
+      async get(key) { return data.get(key) ?? null; },
+      async put(key, value) { data.set(key, value); },
+    },
+  });
+  assert.equal((await generate(findings)).source, 'llm');
+  assert.deepEqual(await generate([...findings].reverse()), { source: 'cache', model: 'your-model', report });
+  assert.equal(slots, 1);
+});
+
+test('the API key and endpoint contents never escape in thrown errors, logs, or reports', async () => {
+  const secret = ['test', 'secret', 'do-not-disclose'].join('-');
+  const logs: string[] = [];
+  const log = (value: object) => { logs.push(JSON.stringify(value)); };
+  const chat = client(async () => { throw new Error(secret); }, secret);
+  await assert.rejects(chat.complete(buildPrompt(findings), async () => true), (error) => {
+    assert.doesNotMatch(String(error), new RegExp(secret));
+    return true;
+  });
+  const echo = client(async () => response(JSON.stringify({ ...report, summary: secret })), secret);
+  for (const endpoint of [chat, echo]) {
+    const generate = createReporter({ chat: endpoint, log });
+    const generated = await generate([{ ...findings[0], evidence: 'UNTRUSTED-SITE-EVIDENCE' }]);
+    assert.equal(generated.source, 'fallback');
+    assert.doesNotMatch(JSON.stringify(generated), new RegExp(secret));
+  }
+  assert.throws(() => new ChatClient({ baseURL: secret, model: 'your-model', apiKey: secret }), (error) => {
+    assert.doesNotMatch(String(error), new RegExp(secret));
+    return true;
+  });
+  assert.equal(logs.length, 2);
+  assert.doesNotMatch(logs.join('\n'), new RegExp(secret + '|UNTRUSTED-SITE-EVIDENCE|Review your content policy'));
+  for (const line of logs) {
+    assert.ok(Object.keys(JSON.parse(line)).every((name) =>
+      ['source', 'latency_ms', 'prompt_bytes', 'response_bytes', 'input_tokens', 'output_tokens'].includes(name)));
+  }
+});
+
+test('delivery saves once and publishes only after a report exists, including duplicate deliveries', async () => {
+  const chain: string[] = [];
+  let saved: ReportRecord | undefined;
+  const handle = createHandler({
+    async load() { return { ready: !!saved, findings }; },
+    async save(_id, result) { chain.push('save'); saved = result; },
+  }, async () => { chain.push('generate'); return { report, source: 'fallback', model: null }; },
+  async (id) => { assert.ok(saved); assert.equal(id, completion.scan_id); chain.push('notify'); });
+  await handle(completion);
+  await handle(completion);
+  assert.deepEqual(chain, ['generate', 'save', 'notify', 'notify']);
+  assert.deepEqual(saved?.report, report);
+});

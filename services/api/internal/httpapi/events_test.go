@@ -100,6 +100,61 @@ func TestScanEventsAlreadyCompleted(t *testing.T) {
 	}
 }
 
+type eventAIStore struct {
+	fakeStore
+	ready *atomic.Bool
+}
+
+func (s eventAIStore) GetAI(context.Context, string) (json.RawMessage, error) {
+	if !s.ready.Load() {
+		return nil, nil
+	}
+	return json.RawMessage(`{"summary":"Review the findings.","fixes":[],"source":"fallback"}`), nil
+}
+
+func TestScanAIUpdatesAfterCompletion(t *testing.T) {
+	var ready atomic.Bool
+	completed := time.Now()
+	messages := make(chan *redis.Message, 1)
+	store := eventAIStore{fakeStore: fakeStore{get: func(context.Context, string) (db.Scan, error) {
+		return db.Scan{ID: eventScanID, Status: "done", CompletedAt: &completed}, nil
+	}}, ready: &ready}
+	streams := NewScanStreams(func(context.Context, string) (<-chan *redis.Message, func(), error) {
+		return messages, func() {}, nil
+	}, nil)
+	streams.pollEvery = time.Hour
+	server := eventServer(t, streams, store)
+	response := openEventStream(t, server, "192.0.2.1", t.Context())
+	defer response.Body.Close()
+	reader := bufio.NewReader(response.Body)
+	if got := readEvent(t, reader, "snapshot", "done"); !strings.Contains(got, `"ai":null`) {
+		t.Fatalf("pending snapshot = %s", got)
+	}
+	ready.Store(true)
+	messages <- &redis.Message{Payload: `{"type":"report.ready","status":"done"}`}
+	update := readEvent(t, reader, "update", "done")
+	if !strings.Contains(update, `"ai":{"summary":"Review the findings.","fixes":[],"source":"fallback"}`) {
+		t.Fatalf("AI update = %s", update)
+	}
+	if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("stream stayed open after AI report: %v", err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), "GET", server.URL+strings.TrimSuffix(eventPath, "/events"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("CF-Connecting-IP", "192.0.2.1")
+	rest, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rest.Body.Close()
+	body, err := io.ReadAll(rest.Body)
+	if err != nil || strings.TrimSpace(string(body)) != update {
+		t.Fatalf("GET = %s, want update = %s, err = %v", body, update, err)
+	}
+}
+
 func TestScanEventsHeartbeatAndTimeout(t *testing.T) {
 	var state atomic.Int32
 	streams := NewScanStreams(nil, nil)

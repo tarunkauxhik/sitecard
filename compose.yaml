@@ -68,6 +68,36 @@ services:
       kafka:
         condition: service_healthy
 
+  ai-reporter:
+    profiles: [ai]
+    build: ./services/ai-reporter
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 0.5
+    mem_limit: 256m
+    sysctls:
+      net.ipv4.ip_forward: '0'
+    env_file:
+      - path: ./services/ai-reporter/.env.local
+        required: false
+    environment:
+      DATABASE_URL: postgres://sitecard:sitecard_dev@postgres:5432/sitecard?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      KAFKA_BROKERS: kafka:29092
+    networks:
+      default:
+        gw_priority: 1
+      worker-kafka:
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
   postgres:
     image: postgres:16-alpine
     environment:

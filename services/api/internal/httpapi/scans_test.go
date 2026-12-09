@@ -361,7 +361,7 @@ func TestGetScan(t *testing.T) {
 				if got := rec.Header().Get("Cache-Control"); got != wantCache {
 					t.Fatalf("Cache-Control = %q, want %q", got, wantCache)
 				}
-				want := map[string]any{"scan_id": id, "url": "https://example.com", "status": tc.name, "requested_at": requested.Format(time.RFC3339), "completed_at": nil}
+				want := map[string]any{"scan_id": id, "url": "https://example.com", "status": tc.name, "requested_at": requested.Format(time.RFC3339), "completed_at": nil, "ai": nil}
 				if tc.completed != nil {
 					want["completed_at"] = tc.completed.Format(time.RFC3339)
 				}

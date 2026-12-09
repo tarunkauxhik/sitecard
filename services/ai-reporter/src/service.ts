@@ -1,0 +1,84 @@
+import { CallUnavailable } from './llm.ts';
+import type { ChatClient } from './llm.ts';
+import { buildPrompt, cacheKey, fallbackReport } from './report.ts';
+import type { Finding, Report } from './report.ts';
+import type { Completion } from './consumer.ts';
+
+export interface ReportRecord {
+  report: Report;
+  source: 'llm' | 'fallback' | 'cache';
+  model: string | null;
+}
+
+interface Store {
+  load(id: string): Promise<{ ready: boolean; findings: Finding[] }>;
+  save(id: string, result: ReportRecord): Promise<void>;
+}
+
+interface ReporterOptions {
+  chat?: ChatClient;
+  admit?: () => Promise<boolean>;
+  cache?: {
+    get(key: string): Promise<string | null>;
+    put(key: string, value: string): Promise<unknown>;
+  };
+  log?: (metrics: object) => void;
+  now?: () => number;
+}
+
+export function createReporter({ chat, admit, cache, log, now = Date.now }: ReporterOptions) {
+  let failures = 0;
+  let openUntil = 0;
+  let probing = false;
+  return async function generate(findings: Finding[]): Promise<ReportRecord> {
+    const started = performance.now();
+    let promptBytes: number | undefined;
+    let completion: Awaited<ReturnType<ChatClient['complete']>> | undefined;
+    const finish = (report: Report, source: ReportRecord['source']): ReportRecord => {
+      log?.({ source, latency_ms: Math.round(performance.now() - started), prompt_bytes: promptBytes,
+        response_bytes: completion?.responseBytes, input_tokens: completion?.inputTokens, output_tokens: completion?.outputTokens });
+      return { source, model: source === 'fallback' ? null : chat!.model, report };
+    };
+    const fallback = () => finish(fallbackReport(findings), 'fallback');
+    if (!chat) return fallback();
+
+    const key = cacheKey(chat.model, findings);
+    try {
+      const hit = await cache?.get(key);
+      if (hit) return finish(chat.parse(hit, findings).report, 'cache');
+    } catch {
+      // Treat a stale or missing cache as a miss. Admission still requires Redis.
+    }
+    if (now() < openUntil || probing) return fallback();
+    probing = failures >= 5;
+    try {
+      const messages = buildPrompt(findings);
+      promptBytes = messages.reduce((total, message) => total + Buffer.byteLength(message.content), 0);
+      completion = await chat.complete(messages, admit);
+      const { report } = chat.parse(completion.content, findings);
+      if (!report.fixes.length && findings.some(({ severity }) => severity === 'warning' || severity === 'critical')) {
+        throw new Error('No actionable fixes');
+      }
+      failures = 0;
+      openUntil = 0;
+      try { await cache?.put(key, JSON.stringify(report)); } catch { /* The report is already usable. */ }
+      return finish(report, 'llm');
+    } catch (error) {
+      if (!(error instanceof CallUnavailable) && ++failures >= 5) openUntil = now() + 60_000;
+      return fallback();
+    } finally {
+      probing = false;
+    }
+  };
+}
+
+export function createHandler(store: Store, generate: (findings: Finding[]) => Promise<ReportRecord>,
+  notify: (id: string, status: Completion['status']) => Promise<void>) {
+  return async function handle(completion: Completion): Promise<void> {
+    const { scan_id: id, status } = completion;
+    const { ready, findings } = await store.load(id);
+    if (!ready) await store.save(id, await generate(findings));
+    // A redelivery can recover a notification lost between the write and offset commit.
+    await notify(id, status);
+  };
+}

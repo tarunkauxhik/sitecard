@@ -108,7 +108,7 @@ func (s *ScanStreams) serve(w http.ResponseWriter, r *http.Request, scans scanHa
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("Cache-Control", "no-store")
-	if err := writeEvent(w, controller, "snapshot", snapshot); err != nil || terminalStatus(scan.Status) {
+	if err := writeEvent(w, controller, "snapshot", snapshot); err != nil || terminalStatus(scan.Status) && !scan.aiPending() {
 		return
 	}
 
@@ -137,7 +137,7 @@ func (s *ScanStreams) serve(w http.ResponseWriter, r *http.Request, scans scanHa
 			}
 			continue
 		}
-		scan, err := scans.store.GetScan(ctx, id)
+		scan, err := scans.readScan(ctx, id)
 		if err != nil {
 			if ctx.Err() == nil {
 				scans.logger.ErrorContext(ctx, "refresh scan stream failed", "scan_id", id, "err", err)
@@ -150,10 +150,13 @@ func (s *ScanStreams) serve(w http.ResponseWriter, r *http.Request, scans scanHa
 			continue
 		}
 		if published || !bytes.Equal(last, data) {
-			if err := writeEvent(w, controller, "update", data); err != nil || terminalStatus(scan.Status) {
+			if err := writeEvent(w, controller, "update", data); err != nil {
 				return
 			}
 			last = data
+		}
+		if terminalStatus(scan.Status) && !scan.aiPending() {
+			return
 		}
 	}
 }

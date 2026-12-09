@@ -31,6 +31,12 @@ Only the bus adapter imports the Kafka client; services use the bus interface.
 - Every outbound HTTP request or DNS lookup to a user-supplied host must go through internal/netguard.
 - Business logic in internal/<domain>: no HTTP, Redis or SQL types there. Adapters at the edges.
 - Structured JSON logs (slog) with scan_id. Never log secrets, tokens or env values.
+- The AI reporter supports any OpenAI-compatible chat completions endpoint. Configure endpoint
+  access only with `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY`. Use placeholders such as
+  `https://llm.example.com/v1` and `your-model` in code, docs, tests and examples. Keep provider names,
+  real endpoint URLs and real model names out of the repository.
+- Keep `LLM_API_KEY` out of logs, errors, responses and git. Never log prompts or model responses.
+  AI report metrics contain sizes, token counts, source and latency.
 - Errors wrap context: fmt.Errorf("fetch headers: %w", err).
 - Tests with every change (tests first for logic). Run `task test` and `task lint` before saying done.
 - No new dependency without one line explaining why. Never install anything globally.
