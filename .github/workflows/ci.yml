@@ -150,7 +150,20 @@ jobs:
       packages: write
     strategy:
       matrix:
-        service: [api, worker-fast, aggregator]
+        # The browser services build from their own directory; the rest need the repository root.
+        include:
+          - service: api
+            context: .
+          - service: worker-fast
+            context: .
+          - service: aggregator
+            context: .
+          - service: egress-proxy
+            context: services/egress-proxy
+          - service: chrome
+            context: services/chrome
+          - service: worker-browser
+            context: .
     steps:
       - uses: actions/checkout@v5
         with:
@@ -159,9 +172,10 @@ jobs:
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SERVICE: ${{ matrix.service }}
+          CONTEXT: ${{ matrix.context }}
         run: |
           image="ghcr.io/tarunkauxhik/sitecard-$SERVICE:$GITHUB_SHA"
-          docker build --platform linux/arm64 --file "services/$SERVICE/Dockerfile" --tag "$image" .
+          docker build --platform linux/arm64 --file "services/$SERVICE/Dockerfile" --tag "$image" "$CONTEXT"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "$image"
 

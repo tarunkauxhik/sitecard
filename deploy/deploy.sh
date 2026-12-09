@@ -19,8 +19,8 @@ if ! flock -w 120 9; then
 fi
 
 registry=ghcr.io/tarunkauxhik
-expected_services='aggregator api kafka postgres redis worker-fast'
-expected_images="$registry/sitecard-aggregator:$sha $registry/sitecard-api:$sha $registry/sitecard-worker-fast:$sha"
+expected_services='aggregator api chrome egress-proxy kafka postgres redis worker-browser worker-fast'
+expected_images="$registry/sitecard-aggregator:$sha $registry/sitecard-api:$sha $registry/sitecard-chrome:$sha $registry/sitecard-egress-proxy:$sha $registry/sitecard-worker-browser:$sha $registry/sitecard-worker-fast:$sha"
 last_ok=
 if [[ -f deploys.log ]]; then
   last_ok=$(awk '$3 == "ok" && length($2) == 40 && $2 ~ /^[0-9a-f]+$/ { sha = $2 } END { print sha }' deploys.log)

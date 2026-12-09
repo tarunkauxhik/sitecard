@@ -48,17 +48,24 @@ services:
       - /opt/kafka/logs:uid=1000,gid=1000
       # The image writes its final config here at start, from /etc/kafka/docker.
       - /opt/kafka/config:uid=1000,gid=1000
-    networks: [internal]
+    networks:
+      internal:
+      # The BROWSER listener is bound to this address, so only worker-kafka members reach it.
+      worker-kafka:
+        ipv4_address: 10.254.0.10
     mem_limit: 1g
     cpus: 1.0
+    sysctls:
+      net.ipv4.ip_forward: '0'
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://127.0.0.1:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,BROWSER://10.254.0.10:29092,CONTROLLER://127.0.0.1:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,BROWSER://kafka:29092
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,BROWSER:PLAINTEXT,CONTROLLER:PLAINTEXT
       KAFKA_LOG_DIRS: /var/lib/kafka/data
       KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
@@ -215,12 +222,140 @@ services:
       start_period: 5s
       retries: 3
 
+  egress-proxy:
+    <<: *sitecard
+    image: ghcr.io/tarunkauxhik/sitecard-egress-proxy:${IMAGE_SHA:?set IMAGE_SHA to the release SHA}
+    init: true
+    cap_drop: [ALL]
+    pids_limit: 128
+    # egress: the only container on browser that reaches the internet.
+    networks:
+      browser:
+      egress:
+        gw_priority: 1
+    sysctls:
+      net.ipv4.ip_forward: '0'
+    volumes:
+      # The VM public IP is not in git. The file must be readable by uid 65532.
+      - type: bind
+        source: ${SITECARD_ENV_DIR:-/opt/sitecard/env}/egress-deny.txt
+        target: /etc/smokescreen/extra-deny.txt
+        read_only: true
+        bind:
+          create_host_path: false
+    mem_limit: 128m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD", "/healthcheck"]
+      interval: 10s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+
+  chrome:
+    <<: *sitecard
+    image: ghcr.io/tarunkauxhik/sitecard-chrome:${IMAGE_SHA:?set IMAGE_SHA to the release SHA}
+    init: true
+    cap_drop: [ALL]
+    # The relay accepts one CDP client at a time, so Chrome runs one scan at a time.
+    pids_limit: 256
+    shm_size: 128m
+    tmpfs:
+      - /tmp:size=192m,nosuid,nodev
+    dns: [127.0.0.1]
+    networks:
+      browser:
+      cdp:
+        aliases: [chrome-cdp]
+    sysctls:
+      net.ipv4.ip_forward: '0'
+    mem_limit: 1.2g
+    cpus: 1.0
+    depends_on:
+      egress-proxy:
+        condition: service_healthy
+    healthcheck:
+      # Connecting to the relay would start a Chrome process, so read the listen table instead.
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const rows = require('fs').readFileSync('/proc/net/tcp', 'utf8').split('\n').slice(1);
+          process.exit(rows.some((row) => {
+            const fields = row.trim().split(/\s+/);
+            return fields[1]?.endsWith(':2406') && fields[3] === '0A';
+          }) ? 0 : 1);
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  worker-browser:
+    <<: *sitecard
+    image: ghcr.io/tarunkauxhik/sitecard-worker-browser:${IMAGE_SHA:?set IMAGE_SHA to the release SHA}
+    init: true
+    cap_drop: [ALL]
+    pids_limit: 256
+    tmpfs:
+      - /tmp:mode=1777
+    dns: [127.0.0.1]
+    environment:
+      KAFKA_BROKERS: kafka:29092
+    networks: [cdp, worker-kafka]
+    sysctls:
+      net.ipv4.ip_forward: '0'
+    mem_limit: 256m
+    cpus: 0.5
+    depends_on:
+      chrome:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      # Kafka is the worker's only dependency; it publishes results and reads tasks there.
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const socket = require('net').connect({ host: 'kafka', port: 29092, timeout: 3000 });
+          socket.on('connect', () => { socket.destroy(); process.exit(0); });
+          socket.on('timeout', () => { socket.destroy(); process.exit(1); });
+          socket.on('error', () => process.exit(1));
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
 networks:
   internal:
     internal: true
     labels:
       project: sitecard
   egress:
+    labels:
+      project: sitecard
+  browser:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    labels:
+      project: sitecard
+  cdp:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    labels:
+      project: sitecard
+  worker-kafka:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      config:
+        # Outside Docker's default pools, so it cannot collide with another project's network.
+        - subnet: 10.254.0.0/24
     labels:
       project: sitecard
 

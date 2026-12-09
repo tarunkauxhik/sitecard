@@ -1,7 +1,7 @@
 # Status
 
-Steps 0 through 2 are complete. Step 3 task 3 wires browser checks into scans on `feat/browser-wiring`.
-See `PLAN.md` section 11.
+Steps 0 through 2 are complete. Step 3 task 4 runs the browser stack in production on
+`feat/browser-prod`, with `BROWSER_SCANS_ENABLED` still off. See `PLAN.md` section 11.
 
 The Step 0 API is live at `https://api.viratkohli.tech/healthz` and returns `ok`.
 
@@ -107,11 +107,23 @@ Done:
   JPEG screenshot, the skipped message, and "Not available" for expected checks with no result.
   The flag is off in `deploy/env.example` because production does not run worker-browser yet.
 
+- Step 3 task 4 runs the browser stack in production on `feat/browser-prod`, with the switch still
+  off. CI builds six ARM64 images. `deploy/compose.prod.yaml` adds `egress-proxy`, `chrome` and
+  `worker-browser` on the same isolated networks as the local compose, with no host ports, read-only
+  filesystems, dropped capabilities, PID limits and healthchecks. Kafka's `BROWSER` listener on
+  `kafka:29092` is bound to Kafka's `worker-kafka` address (`10.254.0.0/24`), so only the worker
+  reaches it. The proxy reads the VM public IP from `/opt/sitecard/env/egress-deny.txt` (owner
+  `deploy`, group `65532`, mode `0640`). `deploy.sh` now expects nine services and six image SHAs.
+  `deploy/prod_isolation_check.sh` proves the boundary on the running containers.
+  `PLAYBOOK.md` section 6 has the two-stage rollout: stage A brings the containers up and runs the
+  check, stage B sets `BROWSER_SCANS_ENABLED=true` and recreates the api.
+
 Next:
 
-1. Pick the next Step 3 task from `PLAN.md` section 11 (queue position, report cache, coalescing,
-   Bloom filter, bot-protection detection) and run worker-browser in production before turning on
-   `BROWSER_SCANS_ENABLED` there.
+1. Run stage A of the browser rollout from `PLAYBOOK.md` section 6 on the VM, then stage B, and
+   verify that a real scan shows Performance and the screenshot.
+2. Pick the next Step 3 task from `PLAN.md` section 11 (queue position, report cache, coalescing,
+   Bloom filter, bot-protection detection).
 2. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
    `PLAYBOOK.md` section 6, VM setup step 9.
 3. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
@@ -175,3 +187,13 @@ the API on `127.0.0.1:8090` and a web-app scan of `example.com` reached `done` w
 grade D (69/100) from Security headers 40, SSL & DNS 70, and Performance 98, with the screenshot
 shown. An earlier run was invalid because stale api, aggregator, and worker-fast processes from old
 temp builds shared the Kafka consumer groups; check for them before a local end-to-end run.
+
+Verification (2026-12-09), `feat/browser-prod`. `task test` with local Postgres, Kafka, and Redis,
+`task lint` including the worker typecheck, `actionlint`, and `bash deploy/deploy_test.sh` passed.
+`docker compose -f deploy/compose.prod.yaml config` rendered with dummy env files, and its service
+and image lists matched the new `deploy.sh` expectations. `bash deploy/browser_isolation_test.sh`
+passed: Chrome loaded `example.com` through the proxy and reached no private target, and a browser
+task produced valid `perf` and `screenshot` results. The three production healthcheck commands ran
+green inside real containers, including the new `/healthcheck` binary in the proxy image.
+`deploy/prod_isolation_check.sh` ran against the local stack: 31 PASS, no FAIL, exit 0, and exit 1
+with one FAIL when the VM public IP was unknown. Nothing was run on the VM.

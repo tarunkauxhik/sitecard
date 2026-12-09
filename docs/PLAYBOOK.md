@@ -154,22 +154,32 @@ The Redis integration tests run when `TEST_REDIS_URL` is set. CI provides a Redi
 ## 6. Deploying
 
 Sitecard runs on the Oracle VM as Docker Compose project `sitecard` in `/opt/sitecard`, behind
-nginx and Cloudflare: `api`, `worker-fast`, `aggregator`, `postgres`, `kafka` and `redis`, all from
-`deploy/compose.prod.yaml`. `https://api.viratkohli.tech/healthz` returns `ok`. Every merge to
-`main` triggers CI. After checks pass, CI publishes three ARM64 images to GHCR (`sitecard-api`,
-`sitecard-worker-fast`, `sitecard-aggregator`) with the full commit SHA as their tag and deploys that
+nginx and Cloudflare: `api`, `worker-fast`, `aggregator`, `chrome`, `egress-proxy`,
+`worker-browser`, `postgres`, `kafka` and `redis`, all from `deploy/compose.prod.yaml`.
+`https://api.viratkohli.tech/healthz` returns `ok`. Every merge to
+`main` triggers CI. After checks pass, CI publishes six ARM64 images to GHCR (`sitecard-api`,
+`sitecard-worker-fast`, `sitecard-aggregator`, `sitecard-egress-proxy`, `sitecard-chrome`,
+`sitecard-worker-browser`) with the full commit SHA as their tag and deploys that
 SHA over SSH. GitHub Actions and the VM serialize deployments. The frontend deploys on Vercel
 (see "Frontend on Vercel" below).
 
 **VM facts (checked):** aarch64, 2 CPU, 11 GiB RAM (~9 GiB free), 2 GiB swap, 68 GB disk free,
 Docker 29.8, Compose v5.6, nginx 1.24. Ports in use: 22, 80, 443, 3000, 3001, 3389, 6333, 8000.
-Memory limits are 128 MB each for `api`, `worker-fast` and `aggregator`, 512 MB for `postgres`, 1 GB
-for `kafka` and 256 MB for `redis` (about 2.1 GB in total). Every container has a read-only root filesystem (tmpfs where it must write),
+Memory limits are 128 MB each for `api`, `worker-fast`, `aggregator` and `egress-proxy`, 512 MB for
+`postgres`, 1 GB for `kafka`, 256 MB for `redis` and `worker-browser`, and 1.2 GB for `chrome`
+(about 3.7 GB in total). Every container has a read-only root filesystem (tmpfs where it must write),
 `no-new-privileges`, the `project=sitecard` label, and a healthcheck. Only the API publishes a port,
-`127.0.0.1:8090`. All six containers share the `internal` network, which has no internet access;
+`127.0.0.1:8090`. The app containers share the `internal` network, which has no internet access;
 only `api` (DNS checks) and `worker-fast` (fetching scanned sites) also join `egress`. Postgres and
 Kafka keep data in the named volumes `sitecard_pgdata` and `sitecard_kafkadata`. Never remove them.
 Scope any Docker cleanup to the `project=sitecard` label.
+
+The browser stack adds three isolated networks. `browser` links only `chrome` and `egress-proxy`,
+and the proxy alone also joins `egress`. `cdp` links only `chrome` (alias `chrome-cdp`) and
+`worker-browser`. `worker-kafka` links only `kafka` and `worker-browser`. All three are internal
+bridges with an isolated gateway, and the containers that join two networks have IP forwarding
+disabled. Kafka's `BROWSER` listener on `kafka:29092` is bound to Kafka's `worker-kafka` address, so
+only `worker-browser` can reach it. Chrome runs one scan at a time.
 
 ### VM setup
 
@@ -319,6 +329,108 @@ ALLOWED_ORIGINS=https://viratkohli.tech,https://www.viratkohli.tech
 
 From the laptop, run `curl.exe -fsS https://api.viratkohli.tech/healthz` to check for `ok`.
 
+### Browser stack in production (two-stage rollout)
+
+`chrome`, `egress-proxy` and `worker-browser` run in production while `BROWSER_SCANS_ENABLED`
+stays `false`, so no scan queues a browser task. Stage A brings the containers up and proves their
+isolation. Stage B turns the switch on.
+
+**Stage A, before the merge**
+
+1. Check that the VM itself does not use `10.254.0.0/24`. The `worker-kafka` network takes that range, and
+   a host interface or route in it would break the isolated broker listener:
+   ```bash
+   ip -4 addr; ip -4 route
+   ```
+   Neither output may mention `10.254.0.`. If one does, pick another range in
+   `deploy/compose.prod.yaml` before merging.
+2. Create the extra deny file. It holds the VM public IP, stays out of git, and must be readable by
+   the proxy's uid 65532. `deploy` cannot change the group, so the file is created as `deploy` and
+   the ownership and mode are set as `ubuntu`. The command refuses to overwrite an existing file.
+   ```bash
+   read -rp "VM public IP: " ip
+   sudo -u deploy env VM_IP="$ip" bash -c 'set -euo pipefail -o noclobber
+   umask 077
+   cd /opt/sitecard/env
+   [[ ! -e egress-deny.txt ]] || { printf "egress-deny.txt already exists.\n" >&2; exit 1; }
+   [[ $VM_IP =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { printf "Not an IPv4 address.\n" >&2; exit 1; }
+   printf "%s/32\n" "$VM_IP" >egress-deny.txt'
+   sudo chown deploy:65532 /opt/sitecard/env/egress-deny.txt
+   sudo chmod 0640 /opt/sitecard/env/egress-deny.txt
+   sudo ls -l /opt/sitecard/env/egress-deny.txt
+   ```
+   The file must show `-rw-r----- deploy 65532`. Use one line per public address: `/32` for IPv4
+   and `/128` for IPv6. Without the file, the deploy fails when Compose starts the proxy.
+3. Copy `deploy/prod_isolation_check.sh` to the VM, for example to `~/prod_isolation_check.sh`. It
+   only reads state and runs probes inside the running containers, so it needs no install step.
+4. Copy the updated `deploy/deploy.sh` to the VM and install it:
+   ```bash
+   sudo install -o deploy -g deploy -m 0755 "$HOME/sitecard-deploy.sh" /opt/sitecard/deploy.sh
+   ```
+5. Pull nothing by hand. `deploy.sh` pulls every image of the release manifest.
+
+**Stage A, after the merge**
+
+6. Merge to `main`. CI builds the six images and deploys. The first deploy fails and rolls back
+   while the three new GHCR packages are still private.
+7. Make `sitecard-egress-proxy`, `sitecard-chrome` and `sitecard-worker-browser` public in
+   GitHub → Packages → the package → Package settings → Change visibility.
+8. Re-run the deploy with the SHA of the merge commit:
+   ```bash
+   sudo -u deploy /opt/sitecard/deploy.sh <sha>
+   ```
+9. Prove the isolation on the real containers:
+   ```bash
+   bash ~/prod_isolation_check.sh
+   ```
+   Every line must print `PASS`. Fix any `FAIL` before stage B. The script reads the VM public IP
+   from `/opt/sitecard/env/egress-deny.txt` with `sudo -n`; if that is not passwordless, pass the
+   address instead: `bash ~/prod_isolation_check.sh <vm-public-ip>`.
+
+**Stage B, turn browser scans on**
+
+1. Set the flag in `api.env` as `deploy`. The file keeps mode 600.
+   ```bash
+   sudo -u deploy bash -c 'set -euo pipefail
+   cd /opt/sitecard/env
+   [[ -f api.env && -O api.env ]]
+   if grep -q "^BROWSER_SCANS_ENABLED=" api.env; then
+     sed -i "s/^BROWSER_SCANS_ENABLED=.*/BROWSER_SCANS_ENABLED=true/" api.env
+   else
+     printf "\nBROWSER_SCANS_ENABLED=true\n" >>api.env
+   fi
+   chmod 600 api.env
+   grep -n "^BROWSER_SCANS_ENABLED=" api.env'
+   ```
+2. Recreate `api` so it reads the new file. Compose does not restart a container when only an env
+   file changes, so the deploy script alone is not enough. Use the SHA of the running release (the
+   last line of `deploys.log`):
+   ```bash
+   sha=$(sudo -u deploy tail -n 1 /opt/sitecard/deploys.log | awk '{ print $2 }')
+   cd /opt/sitecard
+   sudo -u deploy env IMAGE_SHA="$sha" docker compose -p sitecard --env-file /dev/null \
+     -f "releases/$sha.yaml" up -d --no-deps --force-recreate --wait api
+   ```
+3. Verify a real scan from the laptop, through Cloudflare. The API rejects a loopback request
+   without `CF-Connecting-IP`, so do not test from the VM.
+   ```powershell
+   curl.exe -sS -X POST https://api.viratkohli.tech/v1/scans -H "content-type: application/json" -d "{\"url\":\"https://example.com\"}"
+   curl.exe -sS https://api.viratkohli.tech/v1/scans/<scan-id>
+   ```
+   The response must list `perf` and `screenshot` in `checks` and in `expected_checks`, and the web
+   report shows Performance and the screenshot. `docker logs --tail=50 sitecard-worker-browser-1`
+   shows the published results.
+
+**Turn it off again**
+
+Set `BROWSER_SCANS_ENABLED=false` in `api.env` with the command from stage B step 1 and run the
+`up -d --no-deps --force-recreate --wait api` command from step 2. The API stops queueing browser
+tasks at once; already queued tasks still run. To stop the worker too:
+
+```bash
+sudo -u deploy docker stop sitecard-worker-browser-1
+```
+
 ### Frontend on Vercel
 
 The Vercel project builds `web/` from this GitHub repo. Production follows `main`; every PR gets a
@@ -345,14 +457,15 @@ production.
 1. The forced SSH command supplies `SSH_ORIGINAL_COMMAND`. For a manual run, pass the SHA to
    `/opt/sitecard/deploy.sh <sha>`. The script accepts a 40-character hexadecimal commit SHA.
 2. Download `deploy/compose.prod.yaml` from that commit. Check that it renders with the env files,
-   that its services are exactly `aggregator api kafka postgres redis worker-fast`, and that all three
-   Sitecard images carry the SHA. Save it as `releases/<sha>.yaml` and pull its images with
+   that its services are exactly
+   `aggregator api chrome egress-proxy kafka postgres redis worker-browser worker-fast`, and that all
+   six Sitecard images carry the SHA. Save it as `releases/<sha>.yaml` and pull its images with
    `docker compose -p sitecard`.
 3. Check the `project=sitecard` label on existing containers in the Compose project. Start
    `postgres`, `kafka` and `redis` and wait until they are healthy (Kafka creates its topics on start).
    Apply migrations with a one-off `docker compose run --rm --entrypoint /migrate api`. Start
-   `api`, `worker-fast` and `aggregator` with `up -d --wait`, then verify `/healthz` on the VM
-   loopback address.
+   `api`, `worker-fast`, `aggregator`, `egress-proxy`, `chrome` and `worker-browser` with
+   `up -d --wait`, then verify `/healthz` on the VM loopback address.
 4. On success, append `<time> <sha> ok` to `/opt/sitecard/deploys.log`. On failure, restore the last
    recorded successful release and exit 1. A rollback starts the app services of that release's
    manifest and does not run migrations. The first failed deployment reports that there is no
@@ -373,6 +486,7 @@ deploy, remove later), so rollbacks never break.
 | LLM key (CI evals) | GitHub Actions secret, third key, low limit | fork PRs |
 | DB / Redis passwords | per-service env files in `/opt/sitecard/env/` | git |
 | VM public IP (`BLOCKED_IPS`) | `api.env`, `worker-fast.env` | git (Cloudflare hides the origin) |
+| VM public IP (proxy deny file) | `/opt/sitecard/env/egress-deny.txt` | git |
 | Deploy SSH key | GitHub Actions secret | anywhere else |
 | Deploy SSH host and pinned host key | GitHub Actions secrets | workflow files |
 
@@ -383,7 +497,7 @@ Never paste secrets into an AI chat. Never give an AI tool SSH access to the VM.
 | Need | Command |
 | --- | --- |
 | What's running | `docker ps --filter label=project=sitecard` |
-| Logs of one service | `docker logs --tail=100 -f sitecard-<service>-1` (`api`, `worker-fast`, `aggregator`, `postgres`, `kafka`, `redis`) |
+| Logs of one service | `docker logs --tail=100 -f sitecard-<service>-1` (`api`, `worker-fast`, `aggregator`, `chrome`, `egress-proxy`, `worker-browser`, `postgres`, `kafka`, `redis`) |
 | Kafka topics | `docker exec -e KAFKA_HEAP_OPTS=-Xmx128m sitecard-kafka-1 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list` |
 | Consumer lag | `docker exec -e KAFKA_HEAP_OPTS=-Xmx128m sitecard-kafka-1 /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --all-groups` (`LAG` column per partition) |
 | Recent scans | `docker exec sitecard-postgres-1 psql -U sitecard -d sitecard -c 'SELECT id, status, requested_at FROM scans ORDER BY requested_at DESC LIMIT 10'` |
@@ -391,6 +505,7 @@ Never paste secrets into an AI chat. Never give an AI tool SSH access to the VM.
 | Deploy history | `sudo -u deploy cat /opt/sitecard/deploys.log` |
 | Roll back | `sudo -u deploy /opt/sitecard/deploy.sh <older-sha>` |
 | Resource use | `docker stats --no-stream` |
+| Browser isolation proof | `bash ~/prod_isolation_check.sh` |
 | Frontend rollback | Vercel → Deployments → previous → Promote |
 
 ---

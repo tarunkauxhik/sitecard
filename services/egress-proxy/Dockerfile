@@ -14,8 +14,36 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly \
     -tags=sitecard_egress_proxy,smokescreen_no_prometheus -trimpath -ldflags="-s -w" \
     -o /out/smokescreen ./cmd/sitecard-egress
 
+# The distroless image has no shell, so the container health check needs its own binary.
+RUN <<'EOF'
+set -eu
+mkdir -p /tmp/healthcheck
+cd /tmp/healthcheck
+printf 'module sitecard-egress-healthcheck\n\ngo 1.27\n' >go.mod
+cat >main.go <<'GO'
+package main
+
+import (
+	"net"
+	"os"
+	"time"
+)
+
+func main() {
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:4750", 2*time.Second)
+	if err != nil {
+		os.Exit(1)
+	}
+	conn.Close()
+}
+GO
+CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath -ldflags="-s -w" \
+    -o /out/healthcheck .
+EOF
+
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/smokescreen /smokescreen
+COPY --from=build /out/healthcheck /healthcheck
 COPY --from=build /src/LICENSE.txt /licenses/smokescreen.txt
 COPY deny.txt /etc/smokescreen/deny.txt
 USER 65532:65532
