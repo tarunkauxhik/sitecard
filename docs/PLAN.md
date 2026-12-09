@@ -503,7 +503,7 @@ ADRs live in `docs/adr/`. Planned:
 
 ## 9. AI reporter
 
-- The local Node 24 service consumes `scan.completed` in the `ai-reporter` group. It reads
+- The Node 24 service consumes `scan.completed` in the `ai-reporter` group. It reads
   structured Postgres findings after the scan report exists. It uses the browser worker's retry
   and dead-letter behavior and commits after storage or a DLQ acknowledgment.
 - The service uses `pg` for parameterized Postgres queries and `redis` for the shared quota, cache
@@ -528,6 +528,12 @@ ADRs live in `docs/adr/`. Planned:
 - Set local credentials in the gitignored `services/ai-reporter/.env.local` using
   `services/ai-reporter/.env.local.example` as a guide. Run `task migrate`, then
   `task ai-reporter` to start the Compose `ai` profile.
+- `LLM_ENABLED` (default `false`) gates the endpoint. Off, or with any of `LLM_BASE_URL`,
+  `LLM_MODEL` or `LLM_API_KEY` missing, the reporter stores fallback recommendations and never
+  calls the endpoint. Production starts off; `PLAYBOOK.md` section 6 turns it on.
+- Production uses the ARM64 reporter image and a per-service VM env file. The web report shows
+  recommendations above the scan details. It waits up to 25 s after scan completion, allowing
+  one SSE reconnect for recommendations and one final GET. Each stream has a 55 s cap.
 - Run `npm run eval` in `services/ai-reporter` to send the 25 anonymized findings fixtures
   to the configured endpoint. The table reports schema-valid JSON, grounding, full critical and
   warning coverage per scan, resistance on labeled injection cases, p50/p95 latency and reported

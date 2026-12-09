@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ChatClient } from '../src/llm.ts';
+import { ChatClient, llmFromEnv } from '../src/llm.ts';
 import { buildPrompt } from '../src/report.ts';
 import type { Finding, Report } from '../src/report.ts';
 import { createReporter, createHandler } from '../src/service.ts';
@@ -19,6 +19,47 @@ const completion = { version: 1 as const, scan_id: '0542dee4-6893-46e3-858f-ce12
 function client(fetcher: typeof fetch, key = '') {
   return new ChatClient({ baseURL: 'https://llm.example.com/v1', model: 'your-model', apiKey: key }, fetcher);
 }
+
+const enabledEnv = { LLM_ENABLED: 'true', LLM_BASE_URL: 'https://llm.example.com/v1', LLM_MODEL: 'your-model',
+  LLM_API_KEY: 'test-key', LLM_DAILY_CALL_CAP: '7' };
+
+test('fallback-only mode never calls the endpoint when the switch is off or a setting is missing', async (t) => {
+  const cases: Record<string, NodeJS.ProcessEnv> = {
+    unset: { ...enabledEnv, LLM_ENABLED: undefined },
+    false: { ...enabledEnv, LLM_ENABLED: 'false' },
+    other: { ...enabledEnv, LLM_ENABLED: '1' },
+    noBaseURL: { ...enabledEnv, LLM_BASE_URL: undefined },
+    noModel: { ...enabledEnv, LLM_MODEL: ' ' },
+    noKey: { ...enabledEnv, LLM_API_KEY: '' },
+    badBaseURL: { ...enabledEnv, LLM_BASE_URL: 'not a url' },
+    badCap: { ...enabledEnv, LLM_DAILY_CALL_CAP: '-1' },
+    empty: {},
+  };
+  for (const [name, env] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const { chat } = llmFromEnv(env, async () => assert.fail('fallback-only mode must not call the endpoint'));
+      assert.equal(chat, undefined);
+      const result = await createReporter({ chat, admit: async () => assert.fail('no quota needed') })(findings);
+      assert.equal(result.source, 'fallback');
+      assert.equal(result.model, null);
+      assert.ok(result.report.fixes.length > 0);
+    });
+  }
+});
+
+test('the switch turns the endpoint on only with every setting present', async () => {
+  let calls = 0;
+  const { chat, cap } = llmFromEnv({ ...enabledEnv, LLM_ENABLED: ' TRUE ' }, async (_url, options) => {
+    calls++;
+    assert.equal(new Headers(options?.headers).get('authorization'), 'Bearer test-key');
+    return response();
+  });
+  assert.equal(cap, 7);
+  assert.equal(llmFromEnv({ ...enabledEnv, LLM_DAILY_CALL_CAP: undefined }).cap, 500);
+  const result = await createReporter({ chat, admit: async () => true })(findings);
+  assert.equal(result.source, 'llm');
+  assert.equal(calls, 1);
+});
 
 test('uses JSON mode, falls back when unsupported, and budgets each HTTP request', async () => {
   const bodies: Record<string, unknown>[] = [];

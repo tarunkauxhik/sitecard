@@ -154,24 +154,26 @@ The Redis integration tests run when `TEST_REDIS_URL` is set. CI provides a Redi
 ## 6. Deploying
 
 Sitecard runs on the Oracle VM as Docker Compose project `sitecard` in `/opt/sitecard`, behind
-nginx and Cloudflare: `api`, `worker-fast`, `aggregator`, `chrome`, `egress-proxy`,
-`worker-browser`, `postgres`, `kafka` and `redis`, all from `deploy/compose.prod.yaml`.
+nginx and Cloudflare: `api`, `worker-fast`, `aggregator`, `ai-reporter`, `chrome`,
+`egress-proxy`, `worker-browser`, `postgres`, `kafka` and `redis`, all from `deploy/compose.prod.yaml`.
 `https://api.viratkohli.tech/healthz` returns `ok`. Every merge to
-`main` triggers CI. After checks pass, CI publishes six ARM64 images to GHCR (`sitecard-api`,
-`sitecard-worker-fast`, `sitecard-aggregator`, `sitecard-egress-proxy`, `sitecard-chrome`,
-`sitecard-worker-browser`) with the full commit SHA as their tag and deploys that
+`main` triggers CI. After checks pass, CI publishes seven ARM64 images to GHCR (`sitecard-api`,
+`sitecard-worker-fast`, `sitecard-aggregator`, `sitecard-ai-reporter`, `sitecard-egress-proxy`,
+`sitecard-chrome`, `sitecard-worker-browser`) with the full commit SHA as their tag and deploys that
 SHA over SSH. GitHub Actions and the VM serialize deployments. The frontend deploys on Vercel
 (see "Frontend on Vercel" below).
 
 **VM facts (checked):** aarch64, 2 CPU, 11 GiB RAM (~9 GiB free), 2 GiB swap, 68 GB disk free,
 Docker 29.8, Compose v5.6, nginx 1.24. Ports in use: 22, 80, 443, 3000, 3001, 3389, 6333, 8000.
 Memory limits are 128 MB each for `api`, `worker-fast`, `aggregator` and `egress-proxy`, 512 MB for
-`postgres`, 1 GB for `kafka`, 256 MB for `redis` and `worker-browser`, and 1.2 GB for `chrome`
-(about 3.7 GB in total). Every container has a read-only root filesystem (tmpfs where it must write),
+`postgres`, 1 GB for `kafka`, 256 MB for `redis` and `worker-browser`, 192 MB for `ai-reporter`,
+and 1.2 GB for `chrome` (about 3.9 GB in total). Each container has a read-only root filesystem (with
+tmpfs where it must write),
 `no-new-privileges`, the `project=sitecard` label, and a healthcheck. Only the API publishes a port,
 `127.0.0.1:8090`. The app containers share the `internal` network, which has no internet access;
-only `api` (DNS checks) and `worker-fast` (fetching scanned sites) also join `egress`. Postgres and
-Kafka keep data in the named volumes `sitecard_pgdata` and `sitecard_kafkadata`. Never remove them.
+`api` (DNS checks), `worker-fast` (fetching scanned sites), and `ai-reporter` (chat completions)
+also join `egress`. Postgres and Kafka keep data in the named volumes `sitecard_pgdata` and
+`sitecard_kafkadata`. Never remove them.
 Scope any Docker cleanup to the `project=sitecard` label.
 
 The browser stack adds three isolated networks. `browser` links only `chrome` and `egress-proxy`,
@@ -431,6 +433,138 @@ tasks at once; already queued tasks still run. To stop the worker too:
 sudo -u deploy docker stop sitecard-worker-browser-1
 ```
 
+### AI reporter in production
+
+Production starts with the LLM off. With `LLM_ENABLED=false` (the default), or with any of
+`LLM_BASE_URL`, `LLM_MODEL` or `LLM_API_KEY` empty, the reporter stores standard
+recommendations (source `fallback`) and never calls the endpoint. The web report labels them
+"Standard recommendations". The reporter logs one line at start, `{"msg":"AI reporter started","llm":"off"}`
+or `"llm":"on"`, without any setting values.
+
+**Keep the key unprinted.** Once the key is in `ai-reporter.env`, never print the file or the
+reporter's environment. Do not use `cat`, `less`, `grep` without `-c`, `docker inspect` on the
+reporter, `docker exec ... env`, or `docker compose config` without `--quiet`, `--services` or
+`--images`. Each of those would print the key. The checks below print only metadata and counts.
+
+**On the VM before merging**
+
+1. As `ubuntu`, create the reporter's env file as `deploy`. The command refuses to overwrite an
+   existing file. It copies the documented, unquoted connection strings from existing env files,
+   turns the LLM off, and leaves the endpoint settings empty, so switching it on alone cannot call
+   anything.
+
+   ```bash
+   sudo -u deploy bash <<'BASH'
+   set -euo pipefail -o noclobber
+   umask 077
+   cd /opt/sitecard/env
+   if [[ -e ai-reporter.env || -L ai-reporter.env ]]; then
+     printf 'ai-reporter.env already exists. Use nano to edit it.\n' >&2
+     exit 1
+   fi
+   [[ -f aggregator.env && -O aggregator.env && -f api.env && -O api.env ]]
+   mapfile -t db < <(grep '^DATABASE_URL=' aggregator.env)
+   mapfile -t redis < <(grep '^REDIS_URL=' api.env)
+   if (( ${#db[@]} != 1 || ${#redis[@]} != 1 )) ||
+      [[ ${db[0]} != DATABASE_URL=postgres://?* || ${redis[0]} != REDIS_URL=redis://?* ]]; then
+     printf 'Expected one unquoted DATABASE_URL in aggregator.env and one unquoted REDIS_URL in api.env.\n' >&2
+     exit 1
+   fi
+   printf '%s\n' "${db[0]}" "${redis[0]}" \
+     'LLM_ENABLED=false' \
+     'LLM_BASE_URL=' \
+     'LLM_MODEL=' \
+     'LLM_DAILY_CALL_CAP=500' \
+     'LLM_API_KEY=' > ai-reporter.env
+   BASH
+   ```
+
+2. Verify ownership, permissions and the switch. The commands print only metadata and counts.
+
+   ```bash
+   sudo -u deploy stat -c '%U %G %a' /opt/sitecard/env/ai-reporter.env
+   sudo -u deploy grep -cx 'LLM_ENABLED=false' /opt/sitecard/env/ai-reporter.env
+   sudo -u deploy grep -cx 'LLM_API_KEY=' /opt/sitecard/env/ai-reporter.env
+   ```
+
+   Expect `deploy deploy 600`, `1` and `1`.
+3. Copy the updated `deploy/deploy.sh` from the feature branch to `~/sitecard-deploy.sh` on the
+   VM and install it as the forced deploy command.
+
+   ```bash
+   sudo install -o deploy -g deploy -m 0755 "$HOME/sitecard-deploy.sh" /opt/sitecard/deploy.sh
+   ```
+
+**After merging**
+
+CI publishes `sitecard-ai-reporter` and deploys after the image push. The VM must be able to
+pull it anonymously. If the first pull fails because the package is private, the deploy
+restores the previous release. Set the package to public in GitHub Packages and rerun
+`sudo -u deploy /opt/sitecard/deploy.sh <merge-sha>`. Then check that the reporter runs with
+the LLM off:
+
+```bash
+sudo -u deploy docker logs sitecard-ai-reporter-1 2>&1 | grep -c '"llm":"off"'
+```
+
+Expect at least `1`. A fresh scan in the web report shows "Standard recommendations" shortly
+after completion.
+
+**Turn the LLM on later**
+
+1. Open the file with `sudo -u deploy nano /opt/sitecard/env/ai-reporter.env`. Set
+   `LLM_BASE_URL` and `LLM_MODEL`, type the key directly after `LLM_API_KEY=`, and change
+   `LLM_ENABLED=false` to `LLM_ENABLED=true`. Only Tarun types the key, and only in nano. Never
+   paste it into a chat or a command line. Keep values unquoted. Compose reads the file in raw
+   format, so characters such as dollar signs stay literal. Save with Ctrl+O, Enter, then exit
+   with Ctrl+X.
+2. Verify with counts only:
+
+   ```bash
+   f=/opt/sitecard/env/ai-reporter.env
+   sudo -u deploy stat -c '%U %G %a' "$f"
+   sudo -u deploy grep -cx 'LLM_ENABLED=true' "$f"
+   sudo -u deploy grep -c '^LLM_BASE_URL=https\?://.' "$f"
+   sudo -u deploy grep -c '^LLM_MODEL=.' "$f"
+   sudo -u deploy grep -c '^LLM_API_KEY=.' "$f"
+   ```
+
+   Expect `deploy deploy 600`, then `1` four times.
+3. Recreate only the reporter so it reads the file. Compose does not restart a container when
+   only an env file changes. Use the SHA of the running release:
+
+   ```bash
+   sha=$(sudo -u deploy tail -n 1 /opt/sitecard/deploys.log | awk '{ print $2 }')
+   cd /opt/sitecard
+   sudo -u deploy env IMAGE_SHA="$sha" docker compose -p sitecard --env-file /dev/null \
+     -f "releases/$sha.yaml" up -d --no-deps --force-recreate --wait ai-reporter
+   sudo -u deploy docker logs --since 2m sitecard-ai-reporter-1 2>&1 | grep -c '"llm":"on"'
+   ```
+
+   Expect `1`. If it prints `0`, a setting is missing or invalid and the reporter is still on
+   standard recommendations. Fix it in nano and recreate again. A fresh scan then shows
+   "AI-generated, check before applying". `LLM_DAILY_CALL_CAP` limits endpoint calls per UTC
+   day. Past the cap, scans get standard recommendations.
+
+**Turn it off fast**
+
+```bash
+sudo -u deploy sed -i 's/^LLM_ENABLED=.*/LLM_ENABLED=false/' /opt/sitecard/env/ai-reporter.env
+sudo -u deploy grep -cx 'LLM_ENABLED=false' /opt/sitecard/env/ai-reporter.env
+```
+
+Expect `1`. Then run the recreate command from step 3, with `'"llm":"off"'` in place of
+`'"llm":"on"'` in its log check, and expect `1`.
+New scans get standard recommendations at once, and saved recommendations stay. To remove the
+key as well, delete the value after `LLM_API_KEY=` in nano. To stop the reporter entirely:
+
+```bash
+sudo -u deploy docker stop sitecard-ai-reporter-1
+```
+
+New scans then finish without recommendations, and the pending message disappears after
+25 seconds. The next deploy starts the reporter again.
+
 ### Frontend on Vercel
 
 The Vercel project builds `web/` from this GitHub repo. Production follows `main`; every PR gets a
@@ -458,18 +592,18 @@ production.
    `/opt/sitecard/deploy.sh <sha>`. The script accepts a 40-character hexadecimal commit SHA.
 2. Download `deploy/compose.prod.yaml` from that commit. Check that it renders with the env files,
    that its services are exactly
-   `aggregator api chrome egress-proxy kafka postgres redis worker-browser worker-fast`, and that all
-   six Sitecard images carry the SHA. Save it as `releases/<sha>.yaml` and pull its images with
+   `aggregator ai-reporter api chrome egress-proxy kafka postgres redis worker-browser worker-fast`,
+   and that all seven Sitecard images carry the SHA. Save it as `releases/<sha>.yaml` and pull its images with
    `docker compose -p sitecard`.
 3. Check the `project=sitecard` label on existing containers in the Compose project. Start
    `postgres`, `kafka` and `redis` and wait until they are healthy (Kafka creates its topics on start).
    Apply migrations with a one-off `docker compose run --rm --entrypoint /migrate api`. Start
-   `api`, `worker-fast`, `aggregator`, `egress-proxy`, `chrome` and `worker-browser` with
+   `api`, `worker-fast`, `aggregator`, `ai-reporter`, `egress-proxy`, `chrome` and `worker-browser` with
    `up -d --wait`, then verify `/healthz` on the VM loopback address.
 4. On success, append `<time> <sha> ok` to `/opt/sitecard/deploys.log`. On failure, restore the last
    recorded successful release and exit 1. A rollback starts the app services of that release's
-   manifest and does not run migrations. The first failed deployment reports that there is no
-   release to restore.
+   manifest, stops the AI reporter if the manifest predates it, and skips migrations.
+   A failed first deployment reports that there is no release to restore.
 
 Run `bash deploy/deploy_test.sh` to check SHA validation, manifest checks, step order, rollback,
 and container label enforcement using simulated deploy commands.
@@ -483,7 +617,7 @@ deploy, remove later), so rollbacks never break.
 | --- | --- | --- |
 | LLM key (prod) | `/opt/sitecard/env/ai-reporter.env` | git, images, frontend, logs, other containers |
 | LLM key (dev) | `.env.local` (gitignored), separate key, low spend limit | git |
-| LLM key (CI evals) | GitHub Actions secret, third key, low limit | fork PRs |
+| LLM key (CI evals) | CI uses a keyless mock endpoint | CI configuration and logs |
 | DB / Redis passwords | per-service env files in `/opt/sitecard/env/` | git |
 | VM public IP (`BLOCKED_IPS`) | `api.env`, `worker-fast.env` | git (Cloudflare hides the origin) |
 | VM public IP (proxy deny file) | `/opt/sitecard/env/egress-deny.txt` | git |
@@ -497,7 +631,7 @@ Never paste secrets into an AI chat. Never give an AI tool SSH access to the VM.
 | Need | Command |
 | --- | --- |
 | What's running | `docker ps --filter label=project=sitecard` |
-| Logs of one service | `docker logs --tail=100 -f sitecard-<service>-1` (`api`, `worker-fast`, `aggregator`, `chrome`, `egress-proxy`, `worker-browser`, `postgres`, `kafka`, `redis`) |
+| Logs of one service | `docker logs --tail=100 -f sitecard-<service>-1` (`api`, `worker-fast`, `aggregator`, `ai-reporter`, `chrome`, `egress-proxy`, `worker-browser`, `postgres`, `kafka`, `redis`) |
 | Kafka topics | `docker exec -e KAFKA_HEAP_OPTS=-Xmx128m sitecard-kafka-1 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list` |
 | Consumer lag | `docker exec -e KAFKA_HEAP_OPTS=-Xmx128m sitecard-kafka-1 /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --all-groups` (`LAG` column per partition) |
 | Recent scans | `docker exec sitecard-postgres-1 psql -U sitecard -d sitecard -c 'SELECT id, status, requested_at FROM scans ORDER BY requested_at DESC LIMIT 10'` |

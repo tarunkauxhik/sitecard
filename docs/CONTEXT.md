@@ -24,12 +24,12 @@ Read once at the start; keep it up to date when environments or big decisions ch
 | --- | --- | --- |
 | Laptop | Development | Windows 11 x64, PowerShell, VS Code. Repo at `C:\Users\tarun\projects\siteCard`. Go 1.27, air 1.67, Node 24, npm 11, Git, Docker Desktop, Task. No WSL setup (Docker Desktop uses it internally). |
 | AI tools | Coding | Claude Code, Codex, Cursor, Kilo Code (apps / VS Code extensions). All read `AGENTS.md`. codebase-memory MCP enabled per tool. |
-| GitHub | Code + CI | `github.com/tarunkauxhik/sitecard`, public. CI on GitHub Actions, arm64 runners. CI builds six images and deploys after checks pass on every merge to `main`. The VM pulls the public GHCR packages `sitecard-api`, `sitecard-worker-fast`, `sitecard-aggregator`, `sitecard-egress-proxy`, `sitecard-chrome` and `sitecard-worker-browser` anonymously. |
+| GitHub | Code + CI | `github.com/tarunkauxhik/sitecard`, public. CI on GitHub Actions, arm64 runners. CI builds seven images and deploys after checks pass on every merge to `main`. The VM pulls the public GHCR packages `sitecard-api`, `sitecard-worker-fast`, `sitecard-aggregator`, `sitecard-ai-reporter`, `sitecard-egress-proxy`, `sitecard-chrome` and `sitecard-worker-browser` anonymously. |
 | VM | Backend production | Oracle Cloud Always Free, Ubuntu, **aarch64 (ARM)**, 2 CPU, 11 GiB RAM (~9 GiB free), 2 GiB swap, ~68 GB disk free. Docker 29.8, Compose v5.6, nginx 1.24. Hostname `tarun-vcn`, admin user `ubuntu`. |
 | Vercel | Frontend production | Next.js app, preview deploy per PR (set up in a later step). |
 | Cloudflare | DNS, CDN, protection | Proxies `api.viratkohli.tech` with Full (strict) TLS and an Origin Certificate. |
 | Domain | Public URL | `viratkohli.tech`. The Step 0 API is live at `https://api.viratkohli.tech/healthz` and returns `ok`. |
-| LLM API | AI reporter | Local OpenAI-compatible endpoint settings live in the reporter's gitignored `.env.local`. |
+| LLM API | AI reporter | Endpoint settings live in the reporter's gitignored `.env.local` locally and in `/opt/sitecard/env/ai-reporter.env` on the VM. |
 
 ---
 
@@ -53,14 +53,15 @@ Other projects already run on this VM. Sitecard must never break them.
 
 **Sitecard rules on the VM**
 - Lives in `/opt/sitecard`, Docker Compose project name `sitecard`, owned by user `deploy`.
-- Production runs `api`, `worker-fast`, `aggregator`, `chrome`, `egress-proxy`, `worker-browser`,
+- The production manifest runs `api`, `worker-fast`, `aggregator`, `ai-reporter`, `chrome`, `egress-proxy`, `worker-browser`,
   `postgres`, `kafka` and `redis` from `deploy/compose.prod.yaml`. Only the API publishes a port
-  (`127.0.0.1:8090`). The app containers share an `internal: true` network; only `api` and
-  `worker-fast` also join `egress`. The browser stack uses its own internal networks: `browser`
+  (`127.0.0.1:8090`). The app containers share an `internal: true` network. The `api`, `worker-fast`
+  and `ai-reporter` also join `egress`. The browser stack uses its own internal networks: `browser`
   (Chrome and the proxy), `cdp` (Chrome and the worker) and `worker-kafka` (Kafka and the worker),
   each with an isolated gateway. Kafka's `BROWSER` listener on `kafka:29092` is bound to Kafka's
-  `worker-kafka` address. Memory limits add up to about 3.7 GB of the ~4 GB budget (Chrome 1.2 GB,
-  Kafka 1 GB, Postgres 512 MB, `worker-browser` and Redis 256 MB each, the rest 128 MB each).
+  `worker-kafka` address. Memory limits add up to about 3.9 GB of the ~4 GB budget (Chrome 1.2 GB,
+  Kafka 1 GB, Postgres 512 MB, `worker-browser` and Redis 256 MB each, `ai-reporter` 192 MB,
+  the rest 128 MB each).
   Set CPU and memory limits on every new container.
 - Secrets live in `/opt/sitecard/env/<service>.env` (owner `deploy`, mode 600), never in git. The
   VM public IP is kept out of git too (it is in `BLOCKED_IPS` in those files) because Cloudflare
@@ -88,6 +89,9 @@ Other projects already run on this VM. Sitecard must never break them.
 - **SSRF** is the main risk: users submit URLs and pages run in a real browser. Defence: IP check at
   connect time on every hop, egress proxy for the browser, isolated Docker networks.
 - **Secrets:** The local LLM key lives in `services/ai-reporter/.env.local` (gitignored).
+  Production starts with `LLM_ENABLED=false`, so the reporter stores standard recommendations and
+  makes no endpoint call. Tarun types the production key directly into nano as `deploy` when
+  turning it on. Only the reporter receives its VM env file.
   CI runs mock evals without a key. Gitleaks and GitHub push protection check committed files.
   Never paste secrets into AI chats.
 - **Abuse:** per-IP / per-key / per-target rate limits, Turnstile on spikes, passive checks only.

@@ -29,7 +29,15 @@ cat >bin/docker <<'EOF'
 #!/usr/bin/env bash
 set -eu
 case "$1 $2" in
-  'container ls') printf '%s\n' "${PROJECT_LABEL:-sitecard}"; exit ;;
+  'container ls')
+    if [[ $* == *com.docker.compose.service=ai-reporter* ]]; then
+      [[ $* == *com.docker.compose.project=sitecard* && $* == *label=project=sitecard* ]]
+      printf '%s' "${AI_CONTAINER:-}"
+      exit
+    fi
+    printf '%s\n' "${PROJECT_LABEL:-sitecard}"
+    exit ;;
+  'stop --time') printf 'stop-ai %s\n' "$4" >>calls; exit ;;
 esac
 [[ $1 == compose && $2 == -p && $3 == sitecard ]]
 shift 7
@@ -45,14 +53,17 @@ case "$*" in
       printf '%s\n' postgres kafka api worker-fast aggregator
     elif [[ $IMAGE_SHA == "${NO_BROWSER_SHA:-}" ]]; then
       printf '%s\n' postgres kafka redis api worker-fast aggregator
-    else
+    elif [[ $IMAGE_SHA == "${NO_AI_SHA:-}" ]]; then
       printf '%s\n' postgres kafka redis api worker-fast aggregator chrome egress-proxy worker-browser
+    else
+      printf '%s\n' postgres kafka redis api worker-fast aggregator chrome egress-proxy worker-browser ai-reporter
     fi
     ;;
   'config --images')
     printf '%s\n' "$registry/sitecard-api:$IMAGE_SHA" "$registry/sitecard-worker-fast:${WORKER_TAG:-$IMAGE_SHA}" \
       "$registry/sitecard-aggregator:$IMAGE_SHA" "$registry/sitecard-chrome:$IMAGE_SHA" \
       "$registry/sitecard-egress-proxy:$IMAGE_SHA" "$registry/sitecard-worker-browser:$IMAGE_SHA" \
+      "$registry/sitecard-ai-reporter:${AI_IMAGE_TAG:-$IMAGE_SHA}" \
       postgres:16-alpine apache/kafka:4.4.0 redis:7-alpine
     ;;
   pull) printf 'pull %s\n' "$IMAGE_SHA" >>calls ;;
@@ -74,7 +85,8 @@ chmod +x bin/*
 good=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 bad=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 old=cccccccccccccccccccccccccccccccccccccccc
-apps='aggregator api chrome egress-proxy worker-browser worker-fast'
+old_apps='aggregator api chrome egress-proxy worker-browser worker-fast'
+apps='aggregator ai-reporter api chrome egress-proxy worker-browser worker-fast'
 
 expect_failure() {
   local exit_code=$1 message=$2
@@ -127,6 +139,10 @@ expect_failure 1 "Sitecard restored to $good." env NO_REDIS_SHA="$bad" bash depl
 expect_calls "pull-missing $good" "up $good $apps"
 expect_failure 1 "Sitecard restored to $good." env NO_BROWSER_SHA="$bad" bash deploy.sh "$bad"
 expect_calls "pull-missing $good" "up $good $apps"
+expect_failure 1 "Sitecard restored to $good." env NO_AI_SHA="$bad" bash deploy.sh "$bad"
+expect_calls "pull-missing $good" "up $good $apps"
+expect_failure 1 "Sitecard restored to $good." env AI_IMAGE_TAG="$good" bash deploy.sh "$bad"
+expect_calls "pull-missing $good" "up $good $apps"
 expect_failure 1 "Sitecard restored to $good." env CONFIG_FAIL=1 bash deploy.sh "$bad"
 expect_calls "pull-missing $good" "up $good $apps"
 [[ $(awk '{ print $2, $3 }' deploys.log) == "$good ok" ]]
@@ -134,6 +150,8 @@ expect_calls "pull-missing $good" "up $good $apps"
 # Rolling back to a Step 0 release starts only its api.
 printf '2026-01-01T00:00:00Z %s ok\n' "$old" >>deploys.log
 : >"releases/$old.yaml"
+expect_failure 1 "Sitecard restored to $old." env NO_AI_SHA="$old" AI_CONTAINER=123abcdef FAIL_SHA="$bad" bash deploy.sh "$bad"
+expect_calls "pull $bad" "infra $bad" "migrate $bad" "up $bad $apps" "pull-missing $old" "stop-ai 123abcdef" "up $old $old_apps"
 expect_failure 1 "Sitecard restored to $old." env API_ONLY_SHA="$old" FAIL_SHA="$bad" bash deploy.sh "$bad"
 expect_calls "pull $bad" "infra $bad" "migrate $bad" "up $bad $apps" "pull-missing $old" "up $old api"
 

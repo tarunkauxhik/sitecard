@@ -3,12 +3,13 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { ApiError, type CheckResult, FINAL_STATUSES, getScan, NETWORK_MESSAGE, reportChecks, type Scan, scanReportPath, type ScanStatus, startScan } from "@/lib/api";
-import { evidenceText, groupFindings, groupTechFindings } from "@/lib/findings";
+import { aiPendingUntil, ApiError, type CheckResult, FINAL_STATUSES, getScan, NETWORK_MESSAGE, reportChecks, type Scan, scanReportPath, type ScanStatus, startScan } from "@/lib/api";
+import { evidenceText, findingAnchor, groupFindings, groupTechFindings } from "@/lib/findings";
 import { watchScan } from "@/lib/scan-progress";
 import { BrowserSkipped, ScreenshotSection } from "./browser-checks";
 import { BotProtectionNotice } from "./bot-protection";
 import { CachedReportBanner } from "./cached-report";
+import { RecommendedFixes } from "./recommended-fixes";
 import { SCORED_CHECK_NAMES, ScoreSummary } from "./score-summary";
 
 const STATUS_TEXT: Record<ScanStatus, string> = {
@@ -54,10 +55,18 @@ export function ScanReport({ id, cached, freshDenied }: { id: string; cached: bo
     }
     if (!cached) return watchScan(id, accept, setError, () => setGaveUp(true));
     const controller = new AbortController();
-    getScan(id, controller.signal).then(accept, (err: unknown) => {
+    let stopWaiting: (() => void) | undefined;
+    getScan(id, controller.signal).then((next) => {
+      if (controller.signal.aborted) return;
+      if (aiPendingUntil(next) !== undefined) stopWaiting = watchScan(id, accept, setError, () => setGaveUp(true), next);
+      else accept(next);
+    }, (err: unknown) => {
       if (!controller.signal.aborted) setError(err instanceof ApiError ? err.message : NETWORK_MESSAGE);
     });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      stopWaiting?.();
+    };
   }, [id, cached]);
 
   async function scanAgain(url: string) {
@@ -93,6 +102,7 @@ export function ScanReport({ id, cached, freshDenied }: { id: string; cached: bo
         <CachedReportBanner completedAt={scan.completed_at} busy={refreshing} freshDenied={freshDenied} onScanAgain={() => void scanAgain(scan.url)} />
       )}
       {refreshError && <p role="alert" className="text-critical">{refreshError}</p>}
+      {scan && <RecommendedFixes scan={scan} />}
 
       <div aria-live="polite" className="mt-4 space-y-2">
         {scan && <BotProtectionNotice checks={scan.checks} />}
@@ -162,7 +172,8 @@ function CheckSection({ name, check, score }: { name: string; check?: CheckResul
         <div className="flex flex-wrap items-baseline gap-x-3">
           <h2 id={headingId} className="text-xl font-semibold">{CHECK_NAMES[name] ?? name}</h2>
           {check && score !== undefined && (
-            <p className="font-mono text-sm font-medium tabular-nums">{score === null ? "Not available" : `${score}/100`}</p>
+            <p id={name === "perf" ? findingAnchor(name, "perf.score") : undefined}
+              className="font-mono text-sm font-medium tabular-nums">{score === null ? "Not available" : `${score}/100`}</p>
           )}
         </div>
         <p className="font-mono text-sm text-muted tabular-nums">
@@ -182,7 +193,7 @@ function CheckSection({ name, check, score }: { name: string; check?: CheckResul
             {findings.map((finding) => {
               const evidence = evidenceText(finding.evidence);
               return (
-                <li key={finding.id} className="py-3">
+                <li key={finding.id} id={findingAnchor(name, finding.id)} className="py-3">
                   <p className="font-medium">{finding.title}</p>
                   {evidence && (
                     <pre className="mt-1 font-mono text-sm whitespace-pre-wrap break-words text-muted">{evidence}</pre>

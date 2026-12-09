@@ -222,6 +222,54 @@ services:
       start_period: 5s
       retries: 3
 
+  ai-reporter:
+    <<: *sitecard
+    image: ghcr.io/tarunkauxhik/sitecard-ai-reporter:${IMAGE_SHA:?set IMAGE_SHA to the release SHA}
+    init: true
+    cap_drop: [ALL]
+    pids_limit: 128
+    stop_grace_period: 30s
+    env_file:
+      - path: ${SITECARD_ENV_DIR:-/opt/sitecard/env}/ai-reporter.env
+        format: raw
+    environment:
+      KAFKA_BROKERS: kafka:9092
+    networks:
+      internal:
+      egress:
+        gw_priority: 1
+    sysctls:
+      net.ipv4.ip_forward: '0'
+    mem_limit: 192m
+    cpus: 0.5
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # Check internal dependencies without spending an endpoint call or printing credentials.
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const { connect } = require('node:net');
+          Promise.all([['kafka', 9092], ['postgres', 5432], ['redis', 6379]].map(([host, port]) =>
+            new Promise((resolve, reject) => {
+              const socket = connect({ host, port, timeout: 3000 });
+              socket.once('error', reject);
+              socket.once('timeout', () => { socket.destroy(); reject(); });
+              socket.once('connect', () => { socket.destroy(); resolve(); });
+            })
+          )).then(() => process.exit(0), () => process.exit(1));
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
   egress-proxy:
     <<: *sitecard
     image: ghcr.io/tarunkauxhik/sitecard-egress-proxy:${IMAGE_SHA:?set IMAGE_SHA to the release SHA}

@@ -2,7 +2,8 @@
 
 Steps 0 through 2 are complete. Step 3 task 4 runs the browser stack in production on
 `feat/browser-prod`, with `BROWSER_SCANS_ENABLED` still off. Step 3 task 6 adds bot-protection
-detection and corrects browser quota accounting on `feat/bot-detection`. See `PLAN.md` section 11.
+detection and corrects browser quota accounting on `feat/bot-detection`. Step 4 task 2 runs the
+AI reporter in production on `feat/ai-prod`, with `LLM_ENABLED` off. See `PLAN.md` section 11.
 
 The Step 0 API is live at `https://api.viratkohli.tech/healthz` and returns `ok`.
 
@@ -135,14 +136,33 @@ Done:
   deterministic fallback when generation is unavailable. GET and SSE include the `ai` section
   when ready. The `ai` Compose profile uses the reporter's gitignored `.env.local`.
 
+- Step 4 task 2 runs the AI reporter in production on `feat/ai-prod`, with the LLM off. CI builds
+  seven ARM64 images. `deploy/compose.prod.yaml` adds `ai-reporter` on the `internal` and `egress`
+  networks with no ports. It is read-only, drops all capabilities, has a 192 MB memory limit and
+  a PID limit, and its healthcheck makes TCP-only dependency checks. `deploy.sh` expects ten
+  services and seven image SHAs. On a rollback to an older manifest it stops the orphaned reporter.
+  `LLM_ENABLED` (default `false`) gates the endpoint. Off, or with any of `LLM_BASE_URL`,
+  `LLM_MODEL` or `LLM_API_KEY` missing, the reporter stores fallback recommendations and never
+  calls the endpoint. It logs `"llm":"off"` or `"llm":"on"` at start. The web report shows
+  "Recommended fixes" above the scan details as plain text. Links go only to the four docs hosts,
+  and each fix links to its finding. Labels separate AI output from standard recommendations.
+  "Writing recommendations…" shows for up to 25 s after completion. Each SSE stream lasts at most
+  55 s, with one reconnect and then one final GET. `PLAYBOOK.md` section 6 covers the VM env file,
+  turning the LLM on later, and switching it off fast. Local `.env.local` files need
+  `LLM_ENABLED=true` to keep calling the endpoint.
+
 Next:
 
-1. Run stage A of the browser rollout from `PLAYBOOK.md` section 6 on the VM, then stage B, and
+1. Before merging `feat/ai-prod`, create `ai-reporter.env` on the VM and install the new
+   `deploy.sh` (`PLAYBOOK.md` section 6, "AI reporter in production"). After the merge, make the
+   `sitecard-ai-reporter` package public if the pull fails, and check `"llm":"off"`. Turn the LLM
+   on later with the same section.
+2. Run stage A of the browser rollout from `PLAYBOOK.md` section 6 on the VM, then stage B, and
    verify that a real scan shows Performance and the screenshot.
-2. Implement queue position from `PLAN.md` section 11.
-3. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
+3. Implement queue position from `PLAN.md` section 11.
+4. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
    `PLAYBOOK.md` section 6, VM setup step 9.
-4. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
+5. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
 
 Open problems:
 
@@ -233,3 +253,13 @@ task per worker. Headless Chrome with Lighthouse flagged a Cloudflare fixture an
 Verification (2026-12-09), `feat/ai-reporter`. `task test`, `task lint`, the TypeScript checks,
 and the 25-fixture mock eval passed with local Postgres, Kafka and Redis. Completed scans returned
 matching AI sections from GET and SSE using fallback and the keyless mock endpoint.
+
+Verification (2026-12-09), `feat/ai-prod`. `task test` with local Postgres, Kafka and Redis
+(all 40 reporter tests ran, none skipped), `task lint`, the web tests and production build,
+`bash deploy/deploy_test.sh` and `actionlint` passed. `docker compose -f deploy/compose.prod.yaml
+config` rendered with dummy env files, and its ten services and seven Sitecard images matched
+`deploy.sh`. Reporter tests show that the switch off, an unknown value, each missing or invalid
+setting, or an invalid cap returns fallback recommendations without a fetch, and that the
+switch on with all settings calls the endpoint once. The web tests fail under Git Bash with
+"failed to find the current suite" because the `/c/` working directory loads vitest twice.
+Run them from PowerShell. Nothing was run on the VM.
