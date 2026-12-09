@@ -169,12 +169,12 @@ func TestBrowserQuotaIsSharedAndIndependent(t *testing.T) {
 	second.redis.prefix = first.redis.prefix
 	for i := range 120 {
 		limiter := []*Limiter{first, second}[i%2]
-		if !limiter.AllowBrowser(t.Context()) {
+		if limiter.ReserveBrowser(t.Context()) == nil {
 			t.Fatalf("browser request %d was denied", i+1)
 		}
 	}
 	for _, limiter := range []*Limiter{first, second} {
-		if limiter.AllowBrowser(t.Context()) {
+		if limiter.ReserveBrowser(t.Context()) != nil {
 			t.Fatal("browser quota allowed more than 120 scans")
 		}
 		if limiter.AllowPost(t.Context(), netip.MustParseAddr("203.0.113.1")) != 0 {
@@ -188,8 +188,38 @@ func TestBrowserQuotaIsSharedAndIndependent(t *testing.T) {
 }
 
 func TestBrowserQuotaWithoutRedis(t *testing.T) {
-	if (&Limiter{}).AllowBrowser(t.Context()) {
+	if (&Limiter{}).ReserveBrowser(t.Context()) != nil {
 		t.Fatal("admitted a browser scan without a global quota store")
+	}
+}
+
+func TestBrowserQuotaRefundOnlyAffectsItsWindow(t *testing.T) {
+	limiter := redisLimiter(t)
+	ctx := t.Context()
+	key := limiter.redis.prefix + "browser:global"
+	release := limiter.ReserveBrowser(ctx)
+	if release == nil {
+		t.Fatal("browser quota denied the first reservation")
+	}
+	if err := release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := limiter.redis.client.Get(ctx, key).Int(); err != nil || count != 0 {
+		t.Fatalf("quota after refund = %d, %v, want 0", count, err)
+	}
+	oldReservation := limiter.ReserveBrowser(ctx)
+	if oldReservation == nil {
+		t.Fatal("browser quota did not return the slot")
+	}
+	// A changed expiration represents a new window even when the key is the same.
+	if err := limiter.redis.client.Set(ctx, key, 1, 30*time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := oldReservation(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := limiter.redis.client.Get(ctx, key).Int(); err != nil || count != 1 {
+		t.Fatalf("quota in replacement window = %d, %v, want 1", count, err)
 	}
 }
 

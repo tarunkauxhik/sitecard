@@ -39,17 +39,18 @@ type task struct {
 }
 
 type Result struct {
-	Version    int       `json:"version"`
-	ScanID     string    `json:"scan_id"`
-	Check      string    `json:"check"`
-	Status     string    `json:"status"`
-	DurationMS int64     `json:"duration_ms"`
-	Error      string    `json:"error,omitempty"`
-	Findings   []Finding `json:"findings"`
+	Version                int       `json:"version"`
+	ScanID                 string    `json:"scan_id"`
+	Check                  string    `json:"check"`
+	Status                 string    `json:"status"`
+	DurationMS             int64     `json:"duration_ms"`
+	Error                  string    `json:"error,omitempty"`
+	Findings               []Finding `json:"findings"`
+	BlockedByBotProtection bool      `json:"blocked_by_bot_protection,omitempty"`
 }
 
 type fetchedResponse struct {
-	headers     map[string][]string
+	headers     http.Header
 	cookieNames []string
 	body        []byte
 	scheme      string
@@ -107,6 +108,11 @@ func (w *Worker) checkResponse(ctx context.Context, target string, headers, tech
 	response, err := w.fetch(ctx, target)
 	if err != nil {
 		headers.Status, headers.Error = fetchFailure(ctx, err)
+	} else if vendor := detectBotProtection(response.statusCode, response.headers, response.body); vendor != "" {
+		headers.Status = "blocked"
+		headers.BlockedByBotProtection, tech.BlockedByBotProtection = true, true
+		headers.Findings = []Finding{{ID: "bot_protection.blocked", Severity: "warning",
+			Title: fmt.Sprintf("Bot protection blocked the scan (%s)", vendor), Evidence: vendor}}
 	} else {
 		headers.Findings = evaluate(response.headers, response.scheme)
 		tech.Findings = evaluateTech(response.headers, response.cookieNames, response.body)

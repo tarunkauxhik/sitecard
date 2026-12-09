@@ -35,11 +35,11 @@ type ScanStore interface {
 }
 
 type scanHandler struct {
-	store        ScanStore
-	guard        *netguard.Guard
-	logger       *slog.Logger
-	allowBrowser func(context.Context) bool
-	cache        *scancache.Redis
+	store          ScanStore
+	guard          *netguard.Guard
+	logger         *slog.Logger
+	reserveBrowser func(context.Context) func(context.Context) error
+	cache          *scancache.Redis
 }
 
 func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +143,11 @@ func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	browser := h.allowBrowser != nil && h.allowBrowser(ctx)
+	var refundBrowser func(context.Context) error
+	if h.reserveBrowser != nil {
+		refundBrowser = h.reserveBrowser(ctx)
+	}
+	browser := refundBrowser != nil
 	requested := time.Now().UTC().Truncate(time.Microsecond)
 	scan := db.Scan{
 		ID:             id,
@@ -152,13 +156,21 @@ func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
 		RequestedAt:    requested,
 		DeadlineAt:     requested.Add(30 * time.Second),
 		ExpectedChecks: db.ScanChecks(browser),
-		BrowserSkipped: h.allowBrowser != nil && !browser,
+		BrowserSkipped: h.reserveBrowser != nil && !browser,
 	}
 	accepted, err := h.store.CreateScan(ctx, host, scan)
-	if ownsKey && (err != nil || accepted.ID != id) {
-		// A cancelled request still needs to release its claim.
-		if err := h.cache.Release(context.WithoutCancel(ctx), keys, id); err != nil {
-			h.logger.WarnContext(ctx, "release in-flight scan failed", "scan_id", id)
+	if err != nil || accepted.ID != id {
+		// A cancelled request still needs to release its reservations.
+		cleanup := context.WithoutCancel(ctx)
+		if refundBrowser != nil {
+			if err := refundBrowser(cleanup); err != nil {
+				h.logger.WarnContext(ctx, "refund browser quota failed", "scan_id", id)
+			}
+		}
+		if ownsKey {
+			if err := h.cache.Release(cleanup, keys, id); err != nil {
+				h.logger.WarnContext(ctx, "release in-flight scan failed", "scan_id", id)
+			}
 		}
 	}
 	if err != nil {

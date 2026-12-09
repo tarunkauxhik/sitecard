@@ -61,15 +61,28 @@ func (l *Limiter) AllowGet(ctx context.Context, ip netip.Addr) time.Duration {
 	return l.allow(ctx, []bucket{{key: "get:minute:" + clientKey(ip), limit: 120, window: time.Minute}})
 }
 
-// AllowBrowser requires the shared Redis counter to enforce a global quota.
-func (l *Limiter) AllowBrowser(ctx context.Context) bool {
+// ReserveBrowser returns a refund for an admitted scan, or nil if admission failed.
+func (l *Limiter) ReserveBrowser(ctx context.Context) func(context.Context) error {
 	if l.redis == nil {
-		return false
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+	redisCtx, cancel := context.WithTimeout(ctx, redisTimeout)
 	defer cancel()
-	retry, err := l.redis.take(ctx, []bucket{{key: "browser:global", limit: 120, window: time.Hour}})
-	return err == nil && retry == 0
+	keys := []string{l.redis.prefix + "browser:global"}
+	expiration, err := reserveBrowserQuota.Run(redisCtx, l.redis.client, keys, 120, time.Hour.Milliseconds()).Int64()
+	if err != nil || expiration <= 0 {
+		return nil
+	}
+	var once sync.Once
+	var refundErr error
+	return func(ctx context.Context) error {
+		once.Do(func() {
+			ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+			defer cancel()
+			refundErr = refundBrowserQuota.Run(ctx, l.redis.client, keys, expiration).Err()
+		})
+		return refundErr
+	}
 }
 
 func clientKey(ip netip.Addr) string {

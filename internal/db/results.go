@@ -14,11 +14,12 @@ import (
 )
 
 type CheckResult struct {
-	Check      string          `json:"check"`
-	Status     string          `json:"status"`
-	DurationMS int32           `json:"duration_ms"`
-	Error      string          `json:"error"`
-	Findings   json.RawMessage `json:"findings"`
+	Check                  string          `json:"check"`
+	Status                 string          `json:"status"`
+	DurationMS             int32           `json:"duration_ms"`
+	Error                  string          `json:"error"`
+	Findings               json.RawMessage `json:"findings"`
+	BlockedByBotProtection bool            `json:"blocked_by_bot_protection,omitempty"`
 }
 
 // RecordResult returns whether a new result committed and the terminal status, if it completed the scan.
@@ -26,9 +27,10 @@ func (s *Store) RecordResult(ctx context.Context, scanID string, result CheckRes
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	payload, err := json.Marshal(struct {
-		Error    string          `json:"error"`
-		Findings json.RawMessage `json:"findings"`
-	}{Error: result.Error, Findings: result.Findings})
+		Error                  string          `json:"error"`
+		Findings               json.RawMessage `json:"findings"`
+		BlockedByBotProtection bool            `json:"blocked_by_bot_protection,omitempty"`
+	}{Error: result.Error, Findings: result.Findings, BlockedByBotProtection: result.BlockedByBotProtection})
 	if err != nil {
 		return false, "", fmt.Errorf("encode finding payload: %w", err)
 	}
@@ -175,14 +177,15 @@ func completeScan(ctx context.Context, tx pgx.Tx, id, status string) error {
 }
 
 func insertReport(ctx context.Context, tx pgx.Tx, id string) error {
-	rows, err := tx.Query(ctx, `SELECT f."check", f.status, f.payload->'findings' FROM findings f JOIN scans s ON s.id = f.scan_id
+	rows, err := tx.Query(ctx, `SELECT f."check", f.status, f.payload->'findings',
+		COALESCE((f.payload->>'blocked_by_bot_protection')::boolean, false) FROM findings f JOIN scans s ON s.id = f.scan_id
 		WHERE f.scan_id = $1::text::uuid AND f."check" = ANY(s.expected_checks) AND f."check" IN ('headers', 'dns_tls', 'perf')`, id)
 	if err != nil {
 		return &queryError{"query findings for report", err}
 	}
 	checks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (scoring.CheckResult, error) {
 		var check scoring.CheckResult
-		err := row.Scan(&check.Check, &check.Status, &check.Findings)
+		err := row.Scan(&check.Check, &check.Status, &check.Findings, &check.BlockedByBotProtection)
 		return check, err
 	})
 	if err != nil {

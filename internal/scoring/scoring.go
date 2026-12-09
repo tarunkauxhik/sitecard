@@ -15,9 +15,10 @@ type Finding struct {
 }
 
 type CheckResult struct {
-	Check    string
-	Status   string
-	Findings []Finding
+	Check                  string
+	Status                 string
+	Findings               []Finding
+	BlockedByBotProtection bool
 }
 
 type CheckScores struct {
@@ -37,7 +38,7 @@ func Calculate(results []CheckResult) Scores {
 	var hasCritical bool
 	var total, count int
 	for _, result := range results {
-		if result.Status != "ok" {
+		if result.Status != "ok" || result.BlockedByBotProtection {
 			continue
 		}
 		var checkScore **int

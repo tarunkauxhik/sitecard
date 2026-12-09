@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +37,18 @@ func TestConcurrentScanSubmissions(t *testing.T) {
 	for _, mode := range []string{"redis", "disabled"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture := newCacheFixture(t, mode)
+			var slots atomic.Int32
+			h := scanHandler{
+				store: fixture.store, cache: fixture.cache, logger: slog.New(slog.DiscardHandler),
+				guard: netguard.New(netguard.Config{Resolver: resolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+					return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+				})}),
+				reserveBrowser: func(context.Context) func(context.Context) error {
+					slots.Add(1)
+					return func(context.Context) error { slots.Add(-1); return nil }
+				},
+			}
+			fixture.router = http.HandlerFunc(h.post)
 			const requests = 50
 			start := make(chan struct{})
 			responses := make(chan *httptest.ResponseRecorder, requests)
@@ -64,7 +77,10 @@ func TestConcurrentScanSubmissions(t *testing.T) {
 			if joined != requests-1 {
 				t.Fatalf("coalesced %d of %d submissions", joined, requests)
 			}
-			fixture.assertCounts(t, 1, 1)
+			if got := slots.Load(); got != 1 {
+				t.Fatalf("%d browser slots spent for one winning insert", got)
+			}
+			fixture.assertCounts(t, 1, 2)
 		})
 	}
 }

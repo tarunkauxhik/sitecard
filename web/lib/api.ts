@@ -14,6 +14,7 @@ export type CheckResult = {
   duration_ms: number;
   error: string;
   findings: Finding[] | null;
+  blocked_by_bot_protection?: boolean;
 };
 
 export type ScanStatus = "queued" | "running" | "done" | "partial" | "failed";

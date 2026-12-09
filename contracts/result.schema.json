@@ -43,6 +43,9 @@
     "error": {
       "type": "string"
     },
+    "blocked_by_bot_protection": {
+      "type": "boolean"
+    },
     "findings": {
       "type": "array",
       "items": {
