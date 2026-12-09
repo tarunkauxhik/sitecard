@@ -37,6 +37,7 @@ export function createReporter({ chat, admit, cache, log, now = Date.now }: Repo
     const finish = (report: Report, source: ReportRecord['source']): ReportRecord => {
       log?.({ source, latency_ms: Math.round(performance.now() - started), prompt_bytes: metrics?.promptBytes,
         response_bytes: metrics?.responseBytes, input_tokens: metrics?.inputTokens, output_tokens: metrics?.outputTokens,
+        attempts: metrics?.attempts ?? 0, attempt_failures: metrics?.attemptFailures ?? [],
         repaired: metrics?.repaired ?? 0, response_modes: metrics?.responseModes });
       return { source, model: source === 'fallback' ? null : chat!.model, report };
     };
@@ -56,9 +57,12 @@ export function createReporter({ chat, admit, cache, log, now = Date.now }: Repo
       const result = await chat.generateReport(findings, { admit });
       metrics = result.metrics;
       if ('error' in result) throw result.error;
-      const { report, totalFixes } = result.parsed;
+      const { report, totalFixes, injectionDrops } = result.parsed;
       const modelFixes = report.fixes.filter(({ source }) => source !== 'template');
       if (!modelFixes.length && (totalFixes || report.fixes.length)) {
+        metrics.attemptFailures.push({
+          attempt: metrics.attempts, category: injectionDrops ? 'injection_echo' : 'empty_after_grounding',
+        });
         filledReport = report;
         throw new Error('No actionable fixes');
       }

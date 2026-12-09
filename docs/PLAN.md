@@ -534,13 +534,15 @@ ADRs live in `docs/adr/`. Planned:
 - The service supports any OpenAI-compatible chat completions endpoint. Set `LLM_BASE_URL`,
   `LLM_MODEL` and `LLM_API_KEY`. It requests strict `json_schema` output using the generated Zod
   schema. If a 400 or 422 rejects the format, it tries `json_object` and then plain text, remembering
-  the downgrade for subsequent calls. Each response has a 900-token output limit.
+  the downgrade for subsequent calls. Each response has a 1,500-token output limit.
 - The client retries once after a 429, a 5xx or a network error. It waits for `Retry-After`
   (seconds or an HTTP date) or 0.5–1 s, and skips the retry when the wait would pass the 25 s
-  deadline. Invalid JSON or an invalid report schema gets one repair request within the same 25 s
-  budget. The request sends the same findings and a short JSON-only reminder. Each HTTP attempt
-  takes a quota slot. Failures carry a category. Logs record mode and repair counts, sizes, reported
-  token counts, source and latency.
+  deadline. Invalid JSON, an invalid report schema, or unusable output with `finish_reason: "length"`
+  gets one repair request within the same 25 s budget. The request sends the same findings and a short
+  JSON-only reminder. Each HTTP attempt takes a quota slot. Logs record the attempt count, ordered
+  `attempt_failures` entries with the one-based attempt number and category, mode and repair counts,
+  sizes, reported token counts, source and latency. Failure entries contain no prompt, response or
+  error text.
 - The reporter allows ordinary evidence quotes, including dates, header values, and worker text.
   It rejects copied evidence when it includes an instruction-like phrase or the closing `</findings>`
   delimiter. Fixture-style markers (`WORD_WORD_00`) and instruction overrides are checked in all
@@ -562,12 +564,14 @@ ADRs live in `docs/adr/`. Planned:
   recommendations above the scan details. A finished live or cached report polls every 3 s while
   recommendations are pending, for at most 45 s after scan completion. Recommendation GETs use
   `cache: "no-store"`.
-- Run `npm run eval -- --check` in `services/ai-reporter` to send the 25 anonymized findings fixtures
-  to the configured endpoint. Sequential calls wait 1 s between fixtures. Pass `--delay ms` to
+- Run `npm run eval -- --check` in `services/ai-reporter` to send 30 anonymized findings fixtures
+  to the configured endpoint. Five invented fixtures cover all five checks with 12–18 findings
+  per scan. Sequential calls wait 1 s between fixtures. Pass `--delay ms` to
   change that interval or `--concurrency N` to run calls in parallel. Each scan gets
   one outcome: `ok`, `http_<status>`, `rate_limited`, `timeout`, `network`, `json_mode_rejected`,
-  `invalid_json`, `schema`, `empty_after_grounding` or `injection_echo`. The runner prints per-scan
-  lines (fixture name, outcome, latency, tokens) and outcome counts, never prompt or response text.
+  `invalid_json`, `schema`, `length`, `empty_after_grounding` or `injection_echo`. The runner prints
+  per-scan lines (fixture name, outcome, latency, tokens) and outcome counts, never prompt or
+  response text.
   The table reports schema-valid JSON, grounding, full critical and warning coverage per scan,
   failed calls, raw marker echoes, p50/p95 latency, token usage, and request counts for each output
   mode. The `repaired` column counts sent repair requests. `covered by model` counts model
