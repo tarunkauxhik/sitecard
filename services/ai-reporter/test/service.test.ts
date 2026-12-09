@@ -76,7 +76,7 @@ test('uses JSON mode, falls back when unsupported, and budgets each HTTP request
   await chat.complete(buildPrompt(findings), admit);
   assert.equal(slots, 3);
   assert.deepEqual(bodies.map((body) => body.response_format), [{ type: 'json_object' }, undefined, undefined]);
-  assert.ok(bodies.every((body) => body.max_tokens === 1600));
+  assert.ok(bodies.every((body) => body.max_tokens === 900));
   assert.equal(result.outputTokens, 77);
 });
 
@@ -108,17 +108,16 @@ test('fallback covers endpoint errors, timeouts, invalid responses, and exhauste
   }
 });
 
-test('the production HTTP signal is aborted when the shared deadline expires', async () => {
+test('the production HTTP signal uses a shared 25 second deadline', async (t) => {
   const deadline = new AbortController();
-  const stop = setTimeout(() => deadline.abort(), 5);
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
   let signalUsed: AbortSignal | null | undefined;
   await assert.rejects(client(async (_url, options) => {
     signalUsed = options?.signal;
-    return new Promise((_, reject) => {
-      signalUsed?.addEventListener('abort', () => reject(signalUsed?.reason), { once: true });
-    });
-  }).complete(buildPrompt(findings), async () => true, deadline.signal), /LLM request failed/);
-  clearTimeout(stop);
+    deadline.abort();
+    throw deadline.signal.reason;
+  }).complete(buildPrompt(findings)), { kind: 'timeout' });
+  assert.deepEqual(timeout.mock.calls.map(({ arguments: args }) => args), [[25_000]]);
   assert.equal(signalUsed, deadline.signal);
   assert.equal(signalUsed?.aborted, true);
 });
@@ -164,9 +163,24 @@ test('identical findings hit the cache before taking another quota slot', async 
       async put(key, value) { data.set(key, value); },
     },
   });
-  assert.equal((await generate(findings)).source, 'llm');
-  assert.deepEqual(await generate([...findings].reverse()), { source: 'cache', model: 'your-model', report });
+  const input: Finding[] = [...findings, { id: 'dns_tls.https', severity: 'critical', title: 'HTTPS failed' }];
+  const generated = await generate(input);
+  assert.equal(generated.source, 'llm');
+  assert.deepEqual(generated.report.fixes.map(({ finding_id, source }) => [finding_id, source]), [
+    ['dns_tls.https', 'template'], [findings[0].id, undefined],
+  ]);
+  assert.deepEqual(await generate([...input].reverse()), { ...generated, source: 'cache' });
   assert.equal(slots, 1);
+});
+
+test('keeps the safe summary when all proposed fixes are dropped and templates fill the gaps', async () => {
+  const secret = 'test-secret-value';
+  const chat = client(async () => response(JSON.stringify({ ...report, fixes: [{ ...report.fixes[0], how: secret }] })), secret);
+  const result = await createReporter({ chat })(findings);
+  assert.equal(result.source, 'fallback');
+  assert.equal(result.report.summary, report.summary);
+  assert.equal(result.report.fixes[0].source, 'template');
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(secret));
 });
 
 test('the API key and endpoint contents never escape in thrown errors, logs, or reports', async () => {

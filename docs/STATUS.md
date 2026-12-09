@@ -157,8 +157,14 @@ Done:
   category without content. `parseReport` drops fixes and rejects summaries that copy 20+
   characters of evidence or carry a marker or an instruction override. The eval records one
   outcome per scan, scores injection resistance only over valid answers, compares models with
-  `--models`, and `--check` enforces the pass bar in `PLAN.md` section 9. The real eval has not
-  been rerun yet.
+  `--models`, and `--check` enforces the pass bar in `PLAN.md` section 9.
+
+- Step 4 task 4 is implemented on `fix/ai-quality`. The chosen model's prior run returned 18
+  `ok`, four harmless quotes flagged as `injection_echo`, and three timeouts. The reporter now
+  allows ordinary evidence quotes, drops bad fixes individually, and fills uncovered critical
+  and warning findings with labeled templates. It uses a 25 s call deadline and a 900-token
+  output limit. The web wait is 30 s. The eval paces sequential calls, reports model and total
+  coverage, and checks a 20 s p95 target for recommendations after scan completion.
 
 - CI speedup is implemented on `ci/speed`. PRs run checks for changed areas and `ci-ok` gates
   the result. Main pushes run the full suite. Buildx uses a GHCR cache and the two isolation
@@ -166,8 +172,8 @@ Done:
 
 Next:
 
-1. Run the real eval with `--check` (see `PLAN.md` section 9) and read the outcome counts. Fix
-   what they show before turning `LLM_ENABLED` on.
+1. Run `npm run eval -- --check` from `services/ai-reporter` with the configured model. Review
+   the outcomes and pass bar in `PLAN.md` section 9 before turning `LLM_ENABLED` on.
 2. Before merging `feat/ai-prod`, create `ai-reporter.env` on the VM and install the new
    `deploy.sh` (`PLAYBOOK.md` section 6, "AI reporter in production"). After the merge, make the
    `sitecard-ai-reporter` package public if the pull fails, and check `"llm":"off"`. Turn the LLM
@@ -293,3 +299,8 @@ The pinned filter returned no areas for a docs-only Git diff. Workflow checks se
 cancelled dependencies and skipped change detection. After `ci-ok` appears on a GitHub PR,
 replace `go`, `contracts`, and `secrets` in the `protect-main` required checks with `ci-ok`.
 Hosted timings and the GHCR cache export are pending a run of the new workflow.
+
+Verification (2026-12-09), `fix/ai-quality`. `task lint`, web typechecking, and `task test` with
+local Postgres, Kafka and Redis passed. All 70 reporter tests ran. The mock eval passed with
+25 of 25 fixtures `ok` and 100% injection resistance across the five attack fixtures. The real
+eval is pending.

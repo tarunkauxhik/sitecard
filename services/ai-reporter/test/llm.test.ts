@@ -19,7 +19,7 @@ async function call(replies: MockReply[], options: { timeoutMs?: number; backoff
   const started = performance.now();
   try {
     const result = await chat.complete(buildPrompt(findings), async () => { slots++; return true; },
-      AbortSignal.timeout(options.timeoutMs ?? 15_000)).then((value) => value, (error: unknown) => error);
+      options.timeoutMs).then((value) => value, (error: unknown) => error);
     return { result, requests, slots, switches, elapsed: performance.now() - started, chat };
   } finally {
     endpoint.close();
@@ -75,12 +75,12 @@ test('honors Retry-After in seconds and as an HTTP date', async () => {
   assert.equal(past.requests, 2);
 });
 
-test('skips the retry when the wait would pass the 15 second deadline', async () => {
+test('skips the retry when the wait would pass the shared deadline', async () => {
   const header = await call([{ status: 429, headers: { 'retry-after': '30' } }, okReply]);
   assert.equal(kind(header.result), 'rate_limited');
   assert.equal(header.requests, 1);
   assert.ok(header.elapsed < 1000);
-  const backoff = await call([{ status: 503 }, okReply], { backoff: () => 20_000 });
+  const backoff = await call([{ status: 503 }, okReply], { backoff: () => 20_000, timeoutMs: 1000 });
   assert.equal(kind(backoff.result), 'http_503');
   assert.equal(backoff.requests, 1);
 });

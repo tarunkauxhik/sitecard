@@ -26,14 +26,17 @@ test('concurrent writes preserve the first AI report and do not change scores', 
     const store = reportStore(db);
     assert.deepEqual(await store.load(id), { ready: false, findings: [{ id: 'screenshot.jpeg', severity: 'info', title: 'Screenshot' }] });
     await assert.rejects(store.load(randomUUID()), /Scan report is unavailable/);
-    const record: ReportRecord = { report: { summary: 'One', fixes: [] }, source: 'fallback', model: null };
-    await Promise.all([store.save(id, record), store.save(id, { ...record, report: { summary: 'Two', fixes: [] } })]);
+    const record: ReportRecord = { report: { summary: 'One', fixes: [{ finding_id: 'headers.csp_missing',
+      title: 'Add a policy', why: 'It limits scripts.', how: 'Test a report-only policy.', effort: 'low', source: 'template' }] },
+    source: 'fallback', model: null };
+    await Promise.all([store.save(id, record), store.save(id, { ...record, report: { ...record.report, summary: 'Two' } })]);
     const sql = 'SELECT scores, ai_report, ai_source, model, prompt_version, ai_created_at FROM reports WHERE scan_id = $1';
     const first = (await db.query(sql, [id])).rows[0];
     assert.ok(['One', 'Two'].includes(first.ai_report.summary));
+    assert.deepEqual(first.ai_report.fixes, record.report.fixes);
     assert.equal(first.ai_source, 'fallback');
     assert.equal(first.model, null);
-    assert.equal(first.prompt_version, 1);
+    assert.equal(first.prompt_version, 2);
     assert.ok(first.ai_created_at instanceof Date);
     assert.deepEqual(first.scores, { original: true });
     assert.deepEqual(await store.load(id), { ready: true, findings: [] });

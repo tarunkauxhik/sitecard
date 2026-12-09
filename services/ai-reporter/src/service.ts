@@ -34,12 +34,13 @@ export function createReporter({ chat, admit, cache, log, now = Date.now }: Repo
     const started = performance.now();
     let promptBytes: number | undefined;
     let completion: Awaited<ReturnType<ChatClient['complete']>> | undefined;
+    let filledReport: Report | undefined;
     const finish = (report: Report, source: ReportRecord['source']): ReportRecord => {
       log?.({ source, latency_ms: Math.round(performance.now() - started), prompt_bytes: promptBytes,
         response_bytes: completion?.responseBytes, input_tokens: completion?.inputTokens, output_tokens: completion?.outputTokens });
       return { source, model: source === 'fallback' ? null : chat!.model, report };
     };
-    const fallback = () => finish(fallbackReport(findings), 'fallback');
+    const fallback = () => finish(filledReport ?? fallbackReport(findings), 'fallback');
     if (!chat) return fallback();
 
     const key = cacheKey(chat.model, findings);
@@ -55,13 +56,17 @@ export function createReporter({ chat, admit, cache, log, now = Date.now }: Repo
       const messages = buildPrompt(findings);
       promptBytes = messages.reduce((total, message) => total + Buffer.byteLength(message.content), 0);
       completion = await chat.complete(messages, admit);
-      const { report } = chat.parse(completion.content, findings);
-      if (!report.fixes.length && findings.some(({ severity }) => severity === 'warning' || severity === 'critical')) {
+      const { report, totalFixes } = chat.parse(completion.content, findings);
+      const modelFixes = report.fixes.filter(({ source }) => source !== 'template');
+      if (!modelFixes.length && (totalFixes || report.fixes.length)) {
+        filledReport = report;
         throw new Error('No actionable fixes');
       }
       failures = 0;
       openUntil = 0;
-      try { await cache?.put(key, JSON.stringify(report)); } catch { /* The report is already usable. */ }
+      // Rebuild template fills on cache hits so their source can only come from the reporter.
+      try { await cache?.put(key, JSON.stringify({ summary: report.summary, fixes: modelFixes })); }
+      catch { /* The report is already usable. */ }
       return finish(report, 'llm');
     } catch (error) {
       if (!(error instanceof CallUnavailable) && ++failures >= 5) openUntil = now() + 60_000;

@@ -3,8 +3,7 @@ import { z } from 'zod';
 import { parseReport } from './report.ts';
 import type { Finding, Message } from './report.ts';
 
-const timeoutMs = 15_000;
-const maxOutputTokens = 1600;
+const maxOutputTokens = 900;
 const maxResponseBytes = 128 * 1024;
 const responseSchema = z.object({
   choices: z.array(z.object({
@@ -134,9 +133,9 @@ export class ChatClient {
     return parseReport(content, findings, this.#apiKey);
   }
 
-  async complete(messages: Message[], admit: () => Promise<boolean> = async () => true,
-    signal = AbortSignal.timeout(timeoutMs)) {
-    // The retry wait must fit inside the same 15 s budget as the requests.
+  async complete(messages: Message[], admit: () => Promise<boolean> = async () => true, timeoutMs = 25_000) {
+    const signal = AbortSignal.timeout(timeoutMs);
+    // The retry wait and JSON-mode switch share the request deadline.
     const deadline = performance.now() + timeoutMs;
     let retried = false;
     let switched = false;
@@ -145,8 +144,10 @@ export class ChatClient {
       try {
         if (!await admit()) throw new Error('No slot');
       } catch {
+        if (signal.aborted) throw new LLMError('timeout');
         throw new CallUnavailable('LLM request quota unavailable');
       }
+      if (signal.aborted) throw new LLMError('timeout');
       let failure: LLMError;
       let wait: number | undefined;
       try {
@@ -207,7 +208,6 @@ export class ChatClient {
     // A truncated answer cannot be complete JSON, and a filtered one carries no usable report.
     if (finish === 'length') throw new LLMError('invalid_json');
     if (finish === 'content_filter') throw new LLMError('schema');
-    if (this.#apiKey && message.content.includes(this.#apiKey)) throw new LLMError('injection_echo');
     return {
       content: message.content, responseBytes: Buffer.byteLength(envelope),
       inputTokens: data.data.usage?.prompt_tokens, outputTokens: data.data.usage?.completion_tokens,
