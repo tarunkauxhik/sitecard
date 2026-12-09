@@ -97,17 +97,32 @@ describe("watchScan", () => {
     stop();
   });
 
-  it("keeps the first stream open for AI after receiving a terminal scan", () => {
+  it("receives AI over the live stream 12 seconds after completion", async () => {
     const update = vi.fn();
     const stop = watchScan("test", update, vi.fn(), vi.fn());
     const source = latest();
     const complete = pending();
+    fetchScan.mockImplementation(async () => Response.json(complete));
     source.emit("update", complete);
     expect(source.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(12_000);
     source.emit("update", { ...complete, ai });
     expect(source.close).toHaveBeenCalledOnce();
     expect(update).toHaveBeenLastCalledWith({ ...complete, ai });
-    expect(fetchScan).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("refreshes recommendations when the stream stays open without delivering an AI update", async () => {
+    const update = vi.fn();
+    const complete = pending();
+    const ready = { ...complete, ai };
+    const readyAt = Date.now() + 12_000;
+    fetchScan.mockImplementation(async () => Response.json(Date.now() >= readyAt ? ready : complete));
+    const stop = watchScan("test", update, vi.fn(), vi.fn());
+    latest().emit("update", complete);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(update).toHaveBeenLastCalledWith(ready);
+    expect(latest().close).toHaveBeenCalledOnce();
     stop();
   });
 
@@ -132,22 +147,51 @@ describe("watchScan", () => {
     stop();
   });
 
-  it("uses one final GET if the AI reconnect closes, even after it delivered a snapshot", async () => {
+  it.each([false, true])("polls for AI 12 seconds after completion when SSE closes (cached=%s)", async (cached) => {
     const update = vi.fn();
-    const stop = watchScan("test", update, vi.fn(), vi.fn());
     const complete = pending();
-    latest().emit("update", complete);
+    const ready = { ...complete, ai: { ...ai, source: cached ? "fallback" : "llm" } };
+    const readyAt = Date.now() + 12_000;
+    fetchScan.mockImplementation(async () => Response.json(Date.now() >= readyAt ? ready : complete));
+    const stop = watchScan("test", update, vi.fn(), vi.fn(), cached ? complete : undefined);
+    if (!cached) latest().emit("update", complete);
     latest().emit("error");
     await vi.advanceTimersByTimeAsync(1000);
     latest().emit("snapshot", complete);
     latest().emit("error");
-    fetchScan.mockResolvedValueOnce(Response.json({ ...complete, ai }));
-    await vi.advanceTimersByTimeAsync(29_000);
+    await vi.advanceTimersByTimeAsync(10_999);
+    expect(update).toHaveBeenLastCalledWith(complete);
+    await vi.advanceTimersByTimeAsync(1);
     expect(FakeEventSource.instances).toHaveLength(2);
-    expect(fetchScan).toHaveBeenCalledOnce();
-    expect(update).toHaveBeenLastCalledWith({ ...complete, ai });
+    expect(update).toHaveBeenLastCalledWith(ready);
+    expect(fetchScan).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ cache: "no-store" }));
+    const calls = fetchScan.mock.calls.length;
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(fetchScan).toHaveBeenCalledOnce();
+    expect(fetchScan).toHaveBeenCalledTimes(calls);
+    stop();
+  });
+
+  it("continues polling a cached report when EventSource is unavailable", async () => {
+    vi.stubGlobal("EventSource", undefined);
+    const update = vi.fn();
+    const complete = pending();
+    const ready = { ...complete, ai };
+    const readyAt = Date.now() + 12_000;
+    fetchScan.mockImplementation(async () => Response.json(Date.now() >= readyAt ? ready : complete));
+    const stop = watchScan("test", update, vi.fn(), vi.fn(), complete);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(update).toHaveBeenLastCalledWith(ready);
+    stop();
+  });
+
+  it.each([30, 50])("allows time for the sweeper after a %s-second scan deadline", async (seconds) => {
+    const expired = vi.fn();
+    const stop = watchScan("test", vi.fn(), vi.fn(), expired);
+    latest().emit("snapshot", { ...scan, deadline_at: new Date(Date.now() + seconds * 1000).toISOString() });
+    await vi.advanceTimersByTimeAsync(seconds * 1000 + 9999);
+    expect(expired).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(expired).toHaveBeenCalledOnce();
     stop();
   });
 

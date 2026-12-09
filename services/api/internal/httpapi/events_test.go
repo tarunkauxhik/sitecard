@@ -114,7 +114,7 @@ func (s eventAIStore) GetAI(context.Context, string) (json.RawMessage, error) {
 
 func TestScanAIUpdatesAfterCompletion(t *testing.T) {
 	var ready atomic.Bool
-	completed := time.Now()
+	completed := time.Now().Add(-27 * time.Second)
 	messages := make(chan *redis.Message, 1)
 	store := eventAIStore{fakeStore: fakeStore{get: func(context.Context, string) (db.Scan, error) {
 		return db.Scan{ID: eventScanID, Status: "done", CompletedAt: &completed}, nil
@@ -124,6 +124,23 @@ func TestScanAIUpdatesAfterCompletion(t *testing.T) {
 	}, nil)
 	streams.pollEvery = time.Hour
 	server := eventServer(t, streams, store)
+	restURL := server.URL + strings.TrimSuffix(eventPath, "/events")
+	pendingReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, restURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingReq.Header.Set("CF-Connecting-IP", "192.0.2.1")
+	pending, err := server.Client().Do(pendingReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending.Body.Close()
+	if pending.StatusCode != http.StatusOK {
+		t.Fatalf("pending recommendations status = %d", pending.StatusCode)
+	}
+	if got := pending.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("pending recommendations Cache-Control = %q", got)
+	}
 	response := openEventStream(t, server, "192.0.2.1", t.Context())
 	defer response.Body.Close()
 	reader := bufio.NewReader(response.Body)
@@ -139,7 +156,7 @@ func TestScanAIUpdatesAfterCompletion(t *testing.T) {
 	if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
 		t.Fatalf("stream stayed open after AI report: %v", err)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), "GET", server.URL+strings.TrimSuffix(eventPath, "/events"), nil)
+	req, err := http.NewRequestWithContext(t.Context(), "GET", restURL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +166,9 @@ func TestScanAIUpdatesAfterCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rest.Body.Close()
+	if got := rest.Header.Get("Cache-Control"); got != "public, max-age=60" {
+		t.Fatalf("ready recommendations Cache-Control = %q", got)
+	}
 	body, err := io.ReadAll(rest.Body)
 	if err != nil || strings.TrimSpace(string(body)) != update {
 		t.Fatalf("GET = %s, want update = %s, err = %v", body, update, err)

@@ -159,9 +159,10 @@ The Chrome image pins Chrome for Testing `158.0.8127.107` for AMD64 and ARM64. C
 HTTP and HTTPS, including loopback destinations, through Smokescreen. QUIC, non-proxied WebRTC UDP,
 DNS prefetch, background networking, extensions, sync, and component updates are disabled. Each CDP
 session starts one Chrome process with a fresh tmpfs profile. The launcher closes the pipe, kills
-the process group, and removes the profile on disconnect or after 25 seconds. The worker uses the
-earlier of the task deadline and its own 25-second budget. The image runs as non-root with a read-only
-root filesystem, dropped capabilities, `no-new-privileges`, a 1.2 GB memory limit, and a 256 PID limit.
+the process group, and removes the profile on disconnect, after 25 s of CDP inactivity, or after
+45 s total. The worker uses the earlier of the task deadline and its own 45 s budget. The image
+runs as non-root with a read-only root filesystem, dropped capabilities, `no-new-privileges`, a
+1.2 GB memory limit, and a 256 PID limit. Production Chrome can use up to 1.5 CPUs.
 Chrome requires `--no-sandbox` under these Docker settings. The container and network isolation
 provide the sandbox for the local worker.
 
@@ -238,19 +239,22 @@ Key rules:
 - **Scoring:** version 2 averages available scores from headers, DNS/TLS, and Lighthouse
   performance. Results flagged for bot protection are excluded. DNS/TLS runs independently and
   stays eligible. If no scored check is available, the report has no grade. The existing grade
-  thresholds and critical-finding cap apply. Stored reports keep their original score and version.
+  thresholds and critical-finding cap apply. If some expected scores are missing, the grade shows
+  how many checks contributed. Stored reports keep their original score and version.
 - **Live progress:** the aggregator and AI reporter send best-effort Redis notifications after commits.
   The SSE route subscribes before reading its snapshot, sends fresh Postgres state on notifications,
-  and checks Postgres every 5 s. It can wait up to 25 s after scan completion for the AI report.
-  Each stream still has a 55 s cap.
+  and checks Postgres every 5 s. The API and web report wait up to 30 s after scan completion for
+  recommendations. Each stream has a 55 s cap. The web uses uncached GETs if SSE is unavailable
+  or recommendations are still pending after 10 s.
 - **Coalescing:** Redis reserves an in-flight key with `SET … NX EX 60`. The API confirms the
   referenced row in Postgres and retries a missing row for up to 500 ms while the creator commits.
   Postgres enforces one queued or running scan per URL hash, including during Redis outages.
   A conflicting insert returns the existing active scan with `coalesced: true`. Only the winning
   insert writes task outbox rows.
-- **Deadline:** scans have 30 s. Every 5 s, the aggregator takes unlocked queued or running scans
-  whose deadline passed more than 2 s ago. It marks them `partial` if any check succeeded or
-  `failed` otherwise. The report can show missing checks as unavailable.
+- **Deadline:** fast-only scans have 30 s. Scans that expect Performance have 50 s. Every 5 s, the
+  aggregator takes unlocked queued or running scans whose deadline passed more than 2 s ago. It
+  marks them `partial` if any check succeeded or `failed` otherwise. The web uses `deadline_at`
+  from GET and SSE with a 10 s allowance for the sweeper. It shows unavailable scores after completion.
 - **At-least-once:** consumers commit offsets only after their work is saved. A crash means the
   message is delivered again after the group rebalances, which idempotency makes harmless.
 - **Poison messages:** invalid fast tasks go straight to `scan.tasks.fast.dlq`. Invalid results and
@@ -341,19 +345,21 @@ events. Their IDs and findings remain available.
 | --- | --- | --- | --- |
 | Vercel | rendered report pages | revalidate on rescan | zero VM load for page views |
 | Cloudflare | `GET /v1/reports/:domain` | 5 min, purge on rescan | viral links never reach the VM |
-| Redis report cache | `cache:url:<sha256(url)>` → scan ID | 24 h, set after a done or partial scan commits | reuse recent reports |
-| Postgres report cache | latest done or partial scan for the normalized URL | completion less than 24 h ago | fallback on an empty, invalid, or unavailable Redis entry |
+| Redis report cache | `cache:url:<sha256(url)>` → scan ID | 24 h, set after an eligible scan commits | reuse recent reports |
+| Postgres report cache | latest eligible scan for the normalized URL | completion less than 24 h ago | fallback on an empty, invalid, or unavailable Redis entry |
 | Redis in-flight key | `inflight:url:<sha256(url)>` → scan ID | 60 s, or release on completion or a failed create | find an active scan quickly |
 | Redis fresh quota | `fresh:url:<sha256(url)>` | 10 min from the first allowed fresh request | limit repeat scans |
 | AI report cache | SHA-256 of prompt version, model and sorted findings → validated report | 7 days | reuse an answer for identical findings |
 
 When the fresh quota is spent or Redis is unavailable, the API uses the regular cache and
 coalescing flow and returns `fresh_denied: true`. A cache hit returns the existing ID with HTTP 200
-and `cached: true` without creating a scan. Failed scans are ineligible. The aggregator releases
-the in-flight key after any terminal status, and the API releases its claim if creation fails.
+and `cached: true` without creating a scan. Every expected check must succeed or be blocked by bot
+protection for either cache to reuse the scan. Reports with failed, timed out, or missing checks
+remain available by ID. The aggregator releases the in-flight key after any terminal status, and
+the API releases its claim if creation fails.
 Both use an atomic compare-and-delete so an older request cannot remove a newer claim.
 GET responses for finished scans use `Cache-Control: public, max-age=60`. Queued and running
-scans and recently completed scans awaiting the AI report use `Cache-Control: no-store`.
+scans and scans awaiting the AI report within the 30 s window use `Cache-Control: no-store`.
 The web report shows the cached completion age and offers
 “Scan again”. Coalesced submissions open the usual live report.
 
@@ -364,8 +370,9 @@ The miss cost is small compared with the 150 ms cached-response target. A per-in
 would add rebuilds and synchronization with completed scans.
 
 ### Failure handling
-- Timeouts are 10 s per fast check, 25 s for Lighthouse, and 30 s per scan. A scan with a
-  missing result completes through the deadline sweeper.
+- Timeouts are 10 s per fast check and 45 s for the browser worker. The scan has 30 s for fast
+  checks only or 50 s when it expects Performance. The deadline sweeper completes scans with
+  missing results.
 - The Go Kafka consumer retries handler failures after 100 ms, 400 ms, and 1.6 s, then writes to
   `<topic>.dlq` with an `error` header. It holds rebalances during processing and commits only
   finished work when partitions are revoked. It logs poll errors and retries polling after 1 s
@@ -386,7 +393,8 @@ would add rebuilds and synchronization with completed scans.
   pending. It polls every 500 ms when healthy, with a 15 s deadline per transaction, and deletes
   published rows older than 24 h once an hour.
 - `worker-browser` handles one task at a time. It publishes separate `perf` and `screenshot` results
-  keyed by scan ID. Lighthouse measures mobile performance with simulated throttling. The screenshot
+  keyed by scan ID. Lighthouse uses simulated mobile throttling and runs just the five scoring
+  audits and `final-screenshot`. The screenshot
   comes from the same navigation and is included only when the JPEG is at most 800 px wide and its
   data URL fits in 200 KB. If the final document matches a vendor challenge, both browser checks
   report `blocked`, and the performance result names the vendor for the report notice. Both results
@@ -550,8 +558,10 @@ ADRs live in `docs/adr/`. Planned:
   `LLM_MODEL` or `LLM_API_KEY` missing, the reporter stores fallback recommendations and never
   calls the endpoint. Production starts off; `PLAYBOOK.md` section 6 turns it on.
 - Production uses the ARM64 reporter image and a per-service VM env file. The web report shows
-  recommendations above the scan details. It waits up to 30 s after scan completion, allowing
-  one SSE reconnect for recommendations and one final GET. Each stream has a 55 s cap.
+  recommendations above the scan details. It waits up to 30 s after scan completion. Each stream
+  has a 55 s cap. The web reconnects once while recommendations are pending and polls if SSE
+  closes again or recommendations are still pending after 10 s. Recommendation GETs use
+  `cache: "no-store"`.
 - Run `npm run eval -- --check` in `services/ai-reporter` to send the 25 anonymized findings fixtures
   to the configured endpoint. Sequential calls wait 1 s between fixtures. Pass `--delay ms` to
   change that interval or `--concurrency N` to run calls in parallel. Each scan gets

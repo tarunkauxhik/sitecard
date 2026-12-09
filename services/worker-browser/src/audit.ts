@@ -1,19 +1,25 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import lighthouse from 'lighthouse';
+import type { Flags } from 'lighthouse';
 import type { HTTPResponse, Page } from 'puppeteer-core';
 import { challengeOutcome, isChallengeStatus, isCloudflareTitle } from './bot-protection.ts';
 import { connectBrowser } from './cdp.ts';
 import { mapPerformance, mapScreenshot, siteFailure } from './findings.ts';
 import type { ScanOutcome } from './findings.ts';
 
+export const lighthouseFlags = {
+  logLevel: 'silent', formFactor: 'mobile',
+  onlyAudits: ['largest-contentful-paint', 'cumulative-layout-shift', 'total-blocking-time',
+    'first-contentful-paint', 'speed-index', 'final-screenshot'],
+  throttlingMethod: 'simulate', disableFullPageScreenshot: true, maxWaitForFcp: 18_000, maxWaitForLoad: 20_000,
+} satisfies Flags;
+
 export async function auditPage(url: string, page: Page): Promise<ScanOutcome> {
   let navigationResponse: HTTPResponse | undefined;
   page.on('response', (response) => {
     if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) navigationResponse = response;
   });
-  const { lhr } = (await lighthouse(url, { logLevel: 'silent', onlyCategories: ['performance'], formFactor: 'mobile',
-    throttlingMethod: 'simulate', disableFullPageScreenshot: true, maxWaitForFcp: 18_000, maxWaitForLoad: 20_000 },
-  undefined, page)) ?? {};
+  const { lhr } = (await lighthouse(url, lighthouseFlags, undefined, page)) ?? {};
   const finalURL = page.url();
   const response = navigationResponse?.url() === finalURL.split('#')[0] ? navigationResponse : undefined;
   const status = response?.status();

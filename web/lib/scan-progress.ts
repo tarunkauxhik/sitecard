@@ -2,7 +2,9 @@ import { aiPendingUntil, ApiError, FINAL_STATUSES, NETWORK_MESSAGE, getScan, sca
 
 const RETRY_MS = 1000;
 const MAX_WAIT_MS = 60_000;
+const DEADLINE_GRACE_MS = 10_000;
 const STREAM_LIMIT_MS = 55_000;
+const AI_POLL_DELAY_MS = 10_000;
 
 export function watchScan(
   id: string,
@@ -14,15 +16,21 @@ export function watchScan(
   const pollController = new AbortController();
   let active = true;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let streamTimer: ReturnType<typeof setTimeout> | undefined;
   let aiTimer: ReturnType<typeof setTimeout> | undefined;
   let source: EventSource | undefined;
   let failures = 0;
   let aiReconnected = false;
-  const deadline = setTimeout(() => {
+  let polling = false;
+  let finishingRecommendations = false;
+  let scanDeadline: number | undefined;
+  let deadline = setTimeout(scanTimedOut, MAX_WAIT_MS);
+
+  function scanTimedOut() {
     stop();
     onTimeout();
-  }, MAX_WAIT_MS);
+  }
 
   function closeStream() {
     clearTimeout(streamTimer);
@@ -36,13 +44,16 @@ export function watchScan(
     active = false;
     clearTimeout(deadline);
     clearTimeout(retry);
+    clearTimeout(pollTimer);
     clearTimeout(aiTimer);
     closeStream();
     pollController.abort();
   }
 
   async function finishRecommendations() {
+    finishingRecommendations = true;
     clearTimeout(retry);
+    clearTimeout(pollTimer);
     closeStream();
     try {
       const scan = await getScan(id, pollController.signal);
@@ -55,8 +66,19 @@ export function watchScan(
   }
 
   function accept(scan: Scan) {
+    if (aiTimer !== undefined && !FINAL_STATUSES.has(scan.status)) return;
     onScan(scan);
-    if (!FINAL_STATUSES.has(scan.status) || aiTimer !== undefined && scan.ai === null) return;
+    if (!FINAL_STATUSES.has(scan.status)) {
+      const reportedDeadline = Date.parse(scan.deadline_at ?? "");
+      if (Number.isFinite(reportedDeadline) && reportedDeadline !== scanDeadline) {
+        scanDeadline = reportedDeadline;
+        clearTimeout(deadline);
+        const remaining = reportedDeadline + DEADLINE_GRACE_MS - Date.now();
+        deadline = setTimeout(scanTimedOut, Math.min(MAX_WAIT_MS, Math.max(0, remaining)));
+      }
+      return;
+    }
+    if (aiTimer !== undefined && scan.ai === null) return;
     const pendingUntil = aiPendingUntil(scan);
     if (pendingUntil === undefined) {
       stop();
@@ -64,20 +86,29 @@ export function watchScan(
     }
     clearTimeout(deadline);
     aiTimer = setTimeout(() => void finishRecommendations(), pendingUntil - Date.now());
+    // A stream can stay connected while an intermediary buffers updates.
+    if (!polling) pollTimer = setTimeout(startPolling, AI_POLL_DELAY_MS);
+  }
+
+  function startPolling() {
+    if (polling) return;
+    clearTimeout(pollTimer);
+    polling = true;
+    void poll();
   }
 
   async function poll() {
     try {
       const scan = await getScan(id, pollController.signal);
-      if (active) accept(scan);
+      if (active && !finishingRecommendations) accept(scan);
     } catch (error) {
-      if (!active) return;
-      onError(error instanceof ApiError ? error.message : NETWORK_MESSAGE);
+      if (!active || finishingRecommendations) return;
+      if (aiTimer === undefined) onError(error instanceof ApiError ? error.message : NETWORK_MESSAGE);
       if (error instanceof ApiError && (error.code === "not_found" || error.code === "invalid_scan_id")) {
         stop();
       }
     }
-    if (active && aiTimer === undefined) retry = setTimeout(poll, RETRY_MS);
+    if (active && !finishingRecommendations) pollTimer = setTimeout(poll, RETRY_MS);
   }
 
   function connect() {
@@ -104,11 +135,13 @@ export function watchScan(
         if (!aiReconnected) {
           aiReconnected = true;
           retry = setTimeout(connect, RETRY_MS);
+        } else {
+          startPolling();
         }
         return;
       }
       if (!received && ++failures >= 2) {
-        void poll();
+        startPolling();
       } else {
         retry = setTimeout(connect, RETRY_MS);
       }
@@ -122,7 +155,7 @@ export function watchScan(
   if (initial) accept(initial);
   if (active) {
     if (typeof EventSource !== "undefined") connect();
-    else if (aiTimer === undefined) void poll();
+    else startPolling();
   }
   return stop;
 }

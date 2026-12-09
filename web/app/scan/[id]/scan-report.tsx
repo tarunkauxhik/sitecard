@@ -3,9 +3,9 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { aiPendingUntil, ApiError, type CheckResult, FINAL_STATUSES, getScan, NETWORK_MESSAGE, reportChecks, type Scan, scanReportPath, type ScanStatus, startScan } from "@/lib/api";
-import { evidenceText, findingAnchor, groupFindings, groupTechFindings } from "@/lib/findings";
-import { watchScan } from "@/lib/scan-progress";
+import { aiPendingUntil, ApiError, type CheckResult, FINAL_STATUSES, getScan, NETWORK_MESSAGE, reportChecks, type Scan, scanReportPath, type ScanStatus, startScan } from "../../../lib/api";
+import { evidenceText, findingAnchor, groupFindings, groupTechFindings } from "../../../lib/findings";
+import { watchScan } from "../../../lib/scan-progress";
 import { BrowserSkipped, ScreenshotSection } from "./browser-checks";
 import { BotProtectionNotice } from "./bot-protection";
 import { CachedReportBanner } from "./cached-report";
@@ -84,7 +84,7 @@ export function ScanReport({ id, cached, freshDenied }: { id: string; cached: bo
     }
   }
 
-  const isFinal = scan && FINAL_STATUSES.has(scan.status);
+  const isFinal = scan !== null && FINAL_STATUSES.has(scan.status);
   const checks = reportChecks(scan);
 
   return (
@@ -106,7 +106,7 @@ export function ScanReport({ id, cached, freshDenied }: { id: string; cached: bo
 
       <div aria-live="polite" className="mt-4 space-y-2">
         {scan && <BotProtectionNotice checks={scan.checks} />}
-        {scan && (scan.score || isFinal) && <ScoreSummary score={scan.score} checks={scan.checks} />}
+        {scan && (scan.score || isFinal) && <ScoreSummary score={scan.score} checks={scan.checks} expectedChecks={scan.expected_checks} />}
         {scan && (
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 border-y border-rule py-3 text-sm">
             <dt className="text-muted">Status</dt>
@@ -129,7 +129,7 @@ export function ScanReport({ id, cached, freshDenied }: { id: string; cached: bo
         <BrowserSkipped skipped={scan?.browser_skipped} />
         {error && <p className="text-critical">{error}</p>}
         {gaveUp && (
-          <p>Still not finished after 60 seconds, so this page stopped checking. Reload to check again.</p>
+          <p>This scan is taking longer than expected. Reload to check again.</p>
         )}
       </div>
 
@@ -144,6 +144,7 @@ export function ScanReport({ id, cached, freshDenied }: { id: string; cached: bo
           key={name}
           name={name}
           check={check}
+          isFinal={isFinal}
           score={name === "perf" ? scan?.score?.checks.perf ?? observedPerformance(check)
             : name === "headers" || name === "dns_tls" ? scan?.score?.checks[name] ?? null : undefined}
         />
@@ -159,7 +160,12 @@ function observedPerformance(check?: CheckResult): number | null {
   return match ? Number(match[1]) : null;
 }
 
-function CheckSection({ name, check, score }: { name: string; check?: CheckResult; score?: number | null }) {
+export function CheckSection({ name, check, score, isFinal }: {
+  name: string;
+  check?: CheckResult;
+  score?: number | null;
+  isFinal: boolean;
+}) {
   const headingId = `check-${name}`;
   const groups = name === "tech"
     ? groupTechFindings(check?.findings).map(({ category, findings }) => ({ label: category, className: "text-muted", findings }))
@@ -171,7 +177,7 @@ function CheckSection({ name, check, score }: { name: string; check?: CheckResul
       <div className="flex flex-wrap items-baseline justify-between gap-x-4">
         <div className="flex flex-wrap items-baseline gap-x-3">
           <h2 id={headingId} className="text-xl font-semibold">{CHECK_NAMES[name] ?? name}</h2>
-          {check && score !== undefined && (
+          {check && score !== undefined && (score !== null || isFinal) && (
             <p id={name === "perf" ? findingAnchor(name, "perf.score") : undefined}
               className="font-mono text-sm font-medium tabular-nums">{score === null ? "Not available" : `${score}/100`}</p>
           )}

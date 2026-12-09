@@ -158,7 +158,8 @@ by default.
 To try the web app against the local api, start the api with
 `$env:ALLOWED_ORIGINS = 'http://localhost:3000'` (also run `task worker-fast` and `task aggregator`),
 then run `task web`. The web app calls `http://localhost:8090` unless `NEXT_PUBLIC_API_URL` is set;
-the web Content-Security-Policy (`web/next.config.ts`) allows only that origin and the production api.
+the development Content-Security-Policy (`web/next.config.ts`) allows that origin and the production API.
+The production policy allows the production API origin.
 Without `ALLOWED_ORIGINS` the api sends no CORS headers and the browser blocks every call.
 In the browser Network tab, a healthy report uses one `GET /v1/scans/{id}/events` request through
 completion. With local Redis stopped, the same stream gets changes from the API's 5-second
@@ -597,7 +598,7 @@ sudo -u deploy docker stop sitecard-ai-reporter-1
 ```
 
 New scans then finish without recommendations, and the pending message disappears after
-25 seconds. The next deploy starts the reporter again.
+30 seconds. The next deploy starts the reporter again.
 
 ### Frontend on Vercel
 

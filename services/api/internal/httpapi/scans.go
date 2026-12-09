@@ -44,7 +44,7 @@ type scanWithAI struct {
 }
 
 func (scan scanWithAI) aiPending() bool {
-	const aiWait = 25 * time.Second
+	const aiWait = 30 * time.Second
 	return scan.AI == nil && scan.CompletedAt != nil && time.Since(*scan.CompletedAt) < aiWait
 }
 
@@ -163,12 +163,16 @@ func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
 	}
 	browser := refundBrowser != nil
 	requested := time.Now().UTC().Truncate(time.Microsecond)
+	budget := 30 * time.Second
+	if browser {
+		budget = 50 * time.Second
+	}
 	scan := db.Scan{
 		ID:             id,
 		URL:            canonical,
 		Status:         "queued",
 		RequestedAt:    requested,
-		DeadlineAt:     requested.Add(30 * time.Second),
+		DeadlineAt:     requested.Add(budget),
 		ExpectedChecks: db.ScanChecks(browser),
 		BrowserSkipped: h.reserveBrowser != nil && !browser,
 	}
@@ -203,7 +207,7 @@ func (h scanHandler) findCachedScan(ctx context.Context, canonical string, keys 
 			if err != nil && !errors.Is(err, db.ErrScanNotFound) {
 				return db.Scan{}, useRedis, err
 			}
-			if scan.URL == canonical && (scan.Status == "done" || scan.Status == "partial") &&
+			if scan.URL == canonical && scan.CacheEligible &&
 				scan.CompletedAt != nil && time.Since(*scan.CompletedAt) < scancache.ReportTTL {
 				return scan, useRedis, nil
 			}
@@ -306,6 +310,7 @@ type scanResponse struct {
 	URL            string           `json:"url"`
 	Status         string           `json:"status"`
 	RequestedAt    time.Time        `json:"requested_at"`
+	DeadlineAt     time.Time        `json:"deadline_at,omitzero"`
 	CompletedAt    *time.Time       `json:"completed_at"`
 	ExpectedChecks []string         `json:"expected_checks"`
 	Checks         []db.CheckResult `json:"checks"`
@@ -325,7 +330,7 @@ func scanJSON(scan scanWithAI) scanResponse {
 	if len(scan.ExpectedChecks) == 0 {
 		scan.ExpectedChecks = db.ScanChecks(false)
 	}
-	return scanResponse{scan.ID, scan.URL, scan.Status, scan.RequestedAt.UTC(), scan.CompletedAt,
+	return scanResponse{scan.ID, scan.URL, scan.Status, scan.RequestedAt.UTC(), scan.DeadlineAt.UTC(), scan.CompletedAt,
 		scan.ExpectedChecks, scan.Checks, scan.Score, scan.AI, scan.BrowserSkipped}
 }
 

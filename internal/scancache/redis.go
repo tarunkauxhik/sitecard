@@ -118,11 +118,11 @@ func (r *Redis) Release(ctx context.Context, keys Keys, id string) error {
 	return nil
 }
 
-func (r *Redis) Complete(ctx context.Context, keys Keys, id, status string) error {
+func (r *Redis) Complete(ctx context.Context, keys Keys, id string, cacheEligible bool) error {
 	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
 	defer cancel()
 	var cacheErr error
-	if status == "done" || status == "partial" {
+	if cacheEligible {
 		if err := r.client.Set(ctx, keys.cached, id, ReportTTL).Err(); err != nil {
 			cacheErr = fmt.Errorf("cache completed scan ID: %w", err)
 		}

@@ -12,8 +12,8 @@ const headers: CheckResult = {
 };
 const score: ScanScore = { grade: "C", overall: 70, version: 1, checks: { headers: 70, dns_tls: null } };
 
-function render(score: ScanScore | null, checks: CheckResult[] = []) {
-  return renderToStaticMarkup(createElement(ScoreSummary, { score, checks }));
+function render(score: ScanScore | null, checks: CheckResult[] = [], expectedChecks?: string[]) {
+  return renderToStaticMarkup(createElement(ScoreSummary, { score, checks, expectedChecks }));
 }
 
 describe("ScoreSummary", () => {
@@ -38,6 +38,14 @@ describe("ScoreSummary", () => {
     const html = render({ ...score, grade: "D", overall: 69.66666666666667, version: 2, checks: { headers: 40, dns_tls: 70, perf: 99 } });
     expect(html).toContain("69/100");
     expect(html).not.toContain("69.6");
+  });
+
+  it("labels a grade based on two of three scores and keeps the explanation", () => {
+    const partial = { ...score, version: 2, checks: { headers: 70, dns_tls: 70, perf: null } };
+    const html = render(partial, [headers], ["headers", "dns_tls", "tech", "perf", "screenshot"]);
+    expect(html).toContain("Based on 2 of 3 scored checks");
+    expect(html).toContain("2 warnings in Security headers");
+    expect(render(partial, [headers], ["headers", "dns_tls", "tech"])).not.toContain("Based on");
   });
 
   it("shows unavailable when the scan has no report or no scored checks", () => {
