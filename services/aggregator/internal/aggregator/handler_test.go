@@ -64,12 +64,12 @@ func TestHandleResult(t *testing.T) {
 				}
 			}
 			calls := 0
-			handle, err := newResultHandler(func(_ context.Context, scanID string, result db.CheckResult, expected []string) (bool, string, error) {
+			handle, err := newResultHandler(func(_ context.Context, scanID string, result db.CheckResult) (bool, string, error) {
 				calls++
-				if scanID != id || !slices.Equal(expected, []string{"headers", "dns_tls", "tech"}) ||
+				if scanID != id ||
 					result.Check != "headers" || result.Status != "timeout" || result.DurationMS != 10 ||
 					result.Error != "deadline exceeded" || string(result.Findings) != "[]" {
-					t.Fatalf("unexpected result for %s: %+v; expected checks: %v", scanID, result, expected)
+					t.Fatalf("unexpected result for %s: %+v", scanID, result)
 				}
 				return tt.storeErr == nil, "", tt.storeErr
 			}, nil)
@@ -99,7 +99,7 @@ func TestRedisFailureDoesNotFailResultHandler(t *testing.T) {
 		}
 		return errors.New("redis unavailable")
 	})
-	handle, err := newResultHandler(func(context.Context, string, db.CheckResult, []string) (bool, string, error) {
+	handle, err := newResultHandler(func(context.Context, string, db.CheckResult) (bool, string, error) {
 		recorded = true
 		return true, "", nil
 	}, notify)
@@ -115,7 +115,12 @@ func TestRedisFailureDoesNotFailResultHandler(t *testing.T) {
 	}
 }
 
-func TestFastScanWaitsForAllThreeChecks(t *testing.T) {
+func TestScanWaitsForItsExpectedChecks(t *testing.T) {
+	t.Run("fast", func(t *testing.T) { testExpectedChecks(t, false) })
+	t.Run("browser", func(t *testing.T) { testExpectedChecks(t, true) })
+}
+
+func testExpectedChecks(t *testing.T, browser bool) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL is unset")
@@ -136,6 +141,10 @@ func TestFastScanWaitsForAllThreeChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(ctx)
+	// internal/db tests lock the outbox table to force timeouts. This session lock waits for them to finish.
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock(7262)"); err != nil {
+		t.Fatal(err)
+	}
 	var events []progress.Event
 	handle, err := newResultHandler(store.RecordResult, func(ctx context.Context, id string, event progress.Event) {
 		stored, err := store.GetScan(ctx, id)
@@ -157,6 +166,9 @@ func TestFastScanWaitsForAllThreeChecks(t *testing.T) {
 	}
 	domain := strings.ToLower(rand.Text()) + ".example.com"
 	scan := db.Scan{URL: "https://" + domain, RequestedAt: time.Now(), Status: "queued"}
+	if browser {
+		scan.ExpectedChecks = []string{"headers", "dns_tls", "tech", "perf", "screenshot"}
+	}
 	scan.DeadlineAt = scan.RequestedAt.Add(time.Minute)
 	if err := conn.QueryRow(ctx, "SELECT gen_random_uuid()").Scan(&scan.ID); err != nil {
 		t.Fatal(err)
@@ -181,17 +193,29 @@ func TestFastScanWaitsForAllThreeChecks(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	for _, step := range []struct {
+	type resultStep struct {
 		check, status string
 		checkCount    int
-	}{
+	}
+	steps := []resultStep{
 		{"headers", "running", 1},
 		{"headers", "running", 1},
 		{"dns_tls", "running", 2},
 		{"tech", "done", 3},
-	} {
+	}
+	if browser {
+		steps[3].status = "running"
+		steps = append(steps, resultStep{"perf", "running", 4}, resultStep{"screenshot", "done", 5})
+	} else {
+		steps = append([]resultStep{{"perf", "queued", 0}}, steps...)
+	}
+	for _, step := range steps {
+		findings := "[]"
+		if step.check == "perf" {
+			findings = `[{"id":"perf.score","title":"Performance score","severity":"warning","evidence":"70/100"}]`
+		}
 		payload := []byte(`{"version":1,"scan_id":"` + scan.ID + `","check":"` + step.check +
-			`","status":"ok","duration_ms":10,"findings":[]}`)
+			`","status":"ok","duration_ms":10,"findings":` + findings + `}`)
 		if err := handle(ctx, bus.Message{Value: payload}); err != nil {
 			t.Fatal(err)
 		}
@@ -205,11 +229,19 @@ func TestFastScanWaitsForAllThreeChecks(t *testing.T) {
 		if (got.Score != nil) != (step.status == "done") {
 			t.Fatalf("after %s, scan status = %s and score = %+v", step.check, step.status, got.Score)
 		}
+		if browser && step.status == "done" &&
+			(got.Score.Checks.Perf == nil || *got.Score.Checks.Perf != 70 || *got.Score.Overall != 90) {
+			t.Fatalf("unexpected browser score: %+v", got.Score)
+		}
 	}
 	wantEvents := []progress.Event{
 		{Type: "check", Check: "headers", Status: "ok"},
 		{Type: "check", Check: "dns_tls", Status: "ok"},
 		{Type: "completed", Status: "done"},
+	}
+	if browser {
+		wantEvents[2] = progress.Event{Type: "check", Check: "tech", Status: "ok"}
+		wantEvents = append(wantEvents, progress.Event{Type: "check", Check: "perf", Status: "ok"}, progress.Event{Type: "completed", Status: "done"})
 	}
 	if !slices.Equal(events, wantEvents) {
 		t.Fatalf("events = %+v, want %+v", events, wantEvents)

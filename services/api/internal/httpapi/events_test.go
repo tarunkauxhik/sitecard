@@ -220,7 +220,7 @@ func eventStore(state *atomic.Int32) fakeStore {
 func eventServer(t *testing.T, streams *ScanStreams, store ScanStore) *httptest.Server {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	server := httptest.NewUnstartedServer(NewRouter(store, nil, logger, ParseAllowedOrigins("https://example.com"), nil, true, streams))
+	server := httptest.NewUnstartedServer(NewRouter(store, nil, logger, ParseAllowedOrigins("https://example.com"), nil, true, streams, false))
 	server.Config.WriteTimeout = 100 * time.Millisecond
 	server.Start()
 	server.Client().Timeout = 3 * time.Second

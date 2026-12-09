@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,7 +22,7 @@ type CheckResult struct {
 }
 
 // RecordResult returns whether a new result committed and the terminal status, if it completed the scan.
-func (s *Store) RecordResult(ctx context.Context, scanID string, result CheckResult, expected []string) (bool, string, error) {
+func (s *Store) RecordResult(ctx context.Context, scanID string, result CheckResult) (bool, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	payload, err := json.Marshal(struct {
@@ -36,14 +37,16 @@ func (s *Store) RecordResult(ctx context.Context, scanID string, result CheckRes
 	var completed string
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var id, status string
-		err := tx.QueryRow(ctx, `SELECT id, status FROM scans WHERE id = $1::text::uuid FOR UPDATE`, scanID).Scan(&id, &status)
+		var expected []string
+		err := tx.QueryRow(ctx, `SELECT id, status, expected_checks FROM scans WHERE id = $1::text::uuid FOR UPDATE`, scanID).
+			Scan(&id, &status, &expected)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrScanNotFound
 		}
 		if err != nil {
 			return &queryError{"lock scan", err}
 		}
-		if status != "queued" && status != "running" {
+		if (status != "queued" && status != "running") || !slices.Contains(expected, result.Check) {
 			return nil
 		}
 
@@ -119,7 +122,8 @@ func (s *Store) sweepExpiredBatch(ctx context.Context, batchSize int) ([]sweptSc
 		for _, id := range ids {
 			// Read findings after locking so a result committed during lock acquisition is visible.
 			var hasOK bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM findings WHERE scan_id = $1::text::uuid AND status = 'ok')`, id).Scan(&hasOK); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM findings f JOIN scans s ON s.id = f.scan_id
+				WHERE f.scan_id = $1::text::uuid AND f.status = 'ok' AND f."check" = ANY(s.expected_checks))`, id).Scan(&hasOK); err != nil {
 				return &queryError{"check expired scan findings", err}
 			}
 			status := "failed"
@@ -171,8 +175,8 @@ func completeScan(ctx context.Context, tx pgx.Tx, id, status string) error {
 }
 
 func insertReport(ctx context.Context, tx pgx.Tx, id string) error {
-	rows, err := tx.Query(ctx, `SELECT "check", status, payload->'findings' FROM findings
-		WHERE scan_id = $1::text::uuid AND "check" IN ('headers', 'dns_tls')`, id)
+	rows, err := tx.Query(ctx, `SELECT f."check", f.status, f.payload->'findings' FROM findings f JOIN scans s ON s.id = f.scan_id
+		WHERE f.scan_id = $1::text::uuid AND f."check" = ANY(s.expected_checks) AND f."check" IN ('headers', 'dns_tls', 'perf')`, id)
 	if err != nil {
 		return &queryError{"query findings for report", err}
 	}

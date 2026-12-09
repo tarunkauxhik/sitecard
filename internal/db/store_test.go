@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-func TestFastTaskSchema(t *testing.T) {
+func TestScanTaskSchema(t *testing.T) {
 	const schemaPath = "../../contracts/task.schema.json"
 	compiler := jsonschema.NewCompiler()
 	compiler.AssertFormat()
@@ -28,19 +29,23 @@ func TestFastTaskSchema(t *testing.T) {
 		URL:        "https://example.com/path",
 		DeadlineAt: time.Date(2026, 12, 7, 10, 0, 30, 125000000, time.FixedZone("IST", 5*3600+30*60)),
 	}
-	payload, err := marshalFastTask(scan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var task map[string]any
-	if err := json.Unmarshal(payload, &task); err != nil {
-		t.Fatal(err)
-	}
-	if err := schema.Validate(task); err != nil {
-		t.Fatal(err)
-	}
-	if task["scan_id"] != scan.ID || task["url"] != scan.URL || task["kind"] != "fast" || task["attempt"] != float64(1) || task["deadline"] != "2026-12-07T04:30:30.125Z" {
-		t.Fatalf("unexpected payload: %s", payload)
+	for _, kind := range []string{"fast", "browser"} {
+		t.Run(kind, func(t *testing.T) {
+			payload, err := marshalTask(scan, kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var task map[string]any
+			if err := json.Unmarshal(payload, &task); err != nil {
+				t.Fatal(err)
+			}
+			if err := schema.Validate(task); err != nil {
+				t.Fatal(err)
+			}
+			if task["scan_id"] != scan.ID || task["url"] != scan.URL || task["kind"] != kind || task["attempt"] != float64(1) || task["deadline"] != "2026-12-07T04:30:30.125Z" {
+				t.Fatalf("unexpected payload: %s", payload)
+			}
+		})
 	}
 }
 
@@ -77,12 +82,16 @@ func TestStorePostgres(t *testing.T) {
 	}
 	second := scan
 	second.ID = secondID
+	second.ExpectedChecks = []string{"headers", "dns_tls", "tech", "perf", "screenshot"}
 	if err := store.CreateScan(ctx, domain, second); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.GetScan(ctx, scan.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(got.ExpectedChecks, []string{"headers", "dns_tls", "tech"}) || got.BrowserSkipped {
+		t.Fatalf("fast scan defaults = %+v", got)
 	}
 	if got.ID != scan.ID || got.URL != scan.URL || got.Status != "queued" || !got.RequestedAt.Equal(requested) || got.CompletedAt != nil || len(got.Checks) != 0 {
 		t.Fatalf("unexpected scan: %+v", got)
@@ -99,7 +108,7 @@ func TestStorePostgres(t *testing.T) {
 	}
 	var outboxCount int
 	var matches bool
-	payload, err := marshalFastTask(scan)
+	payload, err := marshalTask(scan, "fast")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +119,23 @@ func TestStorePostgres(t *testing.T) {
 	if outboxCount != 1 || !matches {
 		t.Fatalf("outbox count = %d, message matches = %v", outboxCount, matches)
 	}
+	got, err = store.GetScan(ctx, secondID)
+	if err != nil || !slices.Equal(got.ExpectedChecks, second.ExpectedChecks) || got.BrowserSkipped {
+		t.Fatalf("browser scan = %+v, err = %v", got, err)
+	}
+	for _, kind := range []string{"fast", "browser"} {
+		payload, err := marshalTask(second, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT count(*), COALESCE(bool_and(payload = $3::jsonb AND published_at IS NULL), false)
+			FROM outbox WHERE key = $1 AND topic = $2`, secondID, "scan.tasks."+kind, payload).Scan(&outboxCount, &matches); err != nil {
+			t.Fatal(err)
+		}
+		if outboxCount != 1 || !matches {
+			t.Fatalf("%s outbox count = %d, message matches = %v", kind, outboxCount, matches)
+		}
+	}
 
 	// Hold a lock that allows reads while forcing the outbox insert to time out.
 	lock, err := pool.Begin(ctx)
@@ -117,10 +143,12 @@ func TestStorePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Rollback(ctx)
-	if _, err := lock.Exec(ctx, `LOCK TABLE outbox IN SHARE MODE`); err != nil {
+	// The advisory lock keeps the aggregator package's tests, which go test runs in parallel, from inserting meanwhile.
+	if _, err := lock.Exec(ctx, `SELECT pg_advisory_xact_lock(7262); LOCK TABLE outbox IN SHARE MODE`); err != nil {
 		t.Fatal(err)
 	}
 	failed := scan
+	failed.ExpectedChecks = second.ExpectedChecks
 	failed.ID = rollbackID
 	failed.URL = "https://" + rollbackDomain
 	err = store.CreateScan(ctx, rollbackDomain, failed)

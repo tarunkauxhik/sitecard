@@ -1,6 +1,6 @@
 # Status
 
-Steps 0 through 2 are complete. Step 3 task 2 adds the local browser worker on `feat/worker-browser`.
+Steps 0 through 2 are complete. Step 3 task 3 wires browser checks into scans on `feat/browser-wiring`.
 See `PLAN.md` section 11.
 
 The Step 0 API is live at `https://api.viratkohli.tech/healthz` and returns `ok`.
@@ -97,10 +97,21 @@ Done:
   pinned Chrome, and Smokescreen. A fresh Chrome profile runs one scan at a time behind the proxy.
   The worker publishes separate `perf` and `screenshot` results to `scan.results` before committing
   the task. The browser isolation job builds and runs the local profile on both AMD64 and ARM64.
+- Step 3 task 3 is implemented on `feat/browser-wiring`. Migration 00004 stores each scan's
+  `expected_checks` and `browser_skipped`. With `BROWSER_SCANS_ENABLED=true`, a Redis counter admits
+  120 browser scans per hour across the API. Those scans add `perf` and `screenshot` and a
+  `scan.tasks.browser` outbox row in the same transaction. At the cap or without Redis, the API
+  creates a fast scan with `browser_skipped: true`. The aggregator completes each scan from its
+  stored checks. Scoring v2 averages headers, SSL & DNS, and Lighthouse performance, and v1 reports
+  keep their scores. GET and SSE return `expected_checks`. The report shows Performance, a validated
+  JPEG screenshot, the skipped message, and "Not available" for expected checks with no result.
+  The flag is off in `deploy/env.example` because production does not run worker-browser yet.
 
 Next:
 
-1. Step 3 task 3 wires browser tasks into the API and adds the two browser checks to aggregation.
+1. Pick the next Step 3 task from `PLAN.md` section 11 (queue position, report cache, coalescing,
+   Bloom filter, bot-protection detection) and run worker-browser in production before turning on
+   `BROWSER_SCANS_ENABLED` there.
 2. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
    `PLAYBOOK.md` section 6, VM setup step 9.
 3. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
@@ -153,3 +164,14 @@ A browser task for `https://example.com` produced valid `perf` and `screenshot` 
 The ARM64 image built locally and its Chrome executable reported version `158.0.8127.107`.
 `task test` and `task lint`, including the worker typecheck, passed in a clean copy after a Windows
 file lock prevented npm from reinstalling the web dependencies in the working tree.
+
+Verification (2026-12-09), `feat/browser-wiring`. `task test` with local Postgres, Kafka, and Redis
+(no skipped integration tests), `task lint` including the worker typecheck, and the web production
+build passed. Locally the Go integration tests need `TEST_DATABASE_URL` (the `sitecard_test`
+database), `TEST_KAFKA_BROKERS`, and `TEST_REDIS_URL`; without them they skip. The `internal/db`
+outbox-lock tests and the aggregator test now share a Postgres advisory lock, which fixes timeouts
+when `go test` runs both packages at once. With the browser profile and `BROWSER_SCANS_ENABLED=true`,
+the API on `127.0.0.1:8090` and a web-app scan of `example.com` reached `done` with all five checks:
+grade D (69/100) from Security headers 40, SSL & DNS 70, and Performance 98, with the screenshot
+shown. An earlier run was invalid because stale api, aggregator, and worker-fast processes from old
+temp builds shared the Kafka consumer groups; check for them before a local end-to-end run.

@@ -22,7 +22,7 @@ export type ScanScore = {
   overall: number | null;
   grade: "A" | "B" | "C" | "D" | "F" | null;
   version: number;
-  checks: { headers: number | null; dns_tls: number | null };
+  checks: { headers: number | null; dns_tls: number | null; perf?: number | null };
 };
 
 export type Scan = {
@@ -33,9 +33,29 @@ export type Scan = {
   completed_at: string | null;
   checks: CheckResult[];
   score: ScanScore | null;
+  expected_checks?: string[];
+  browser_skipped?: boolean;
 };
 
 export const FINAL_STATUSES: ReadonlySet<ScanStatus> = new Set(["done", "partial", "failed"]);
+
+// The web app can deploy before the api, so a response may lack expected_checks.
+// Those scans always reported the two scored fast checks.
+const LEGACY_EXPECTED = ["headers", "dns_tls"];
+
+// reportChecks orders report sections by the scan's expected checks. Once the scan is final,
+// an expected check without a result maps to undefined so the report can mark it not available.
+export function reportChecks(scan: Scan | null): Map<string, CheckResult | undefined> {
+  const checks = new Map<string, CheckResult | undefined>();
+  if (!scan) return checks;
+  const results = new Map(scan.checks.map((check) => [check.check, check]));
+  const final = FINAL_STATUSES.has(scan.status);
+  for (const name of scan.expected_checks ?? LEGACY_EXPECTED) {
+    if (final || results.has(name)) checks.set(name, results.get(name));
+  }
+  for (const [name, check] of results) checks.set(name, check);
+  return checks;
+}
 
 // Cloudflare's 429 page has no CORS headers, so the browser reports it as a
 // failed fetch. Both cases get one message because the page cannot tell them apart.

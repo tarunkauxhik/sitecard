@@ -50,6 +50,7 @@ func main() {
 	}
 	defer updates.Close()
 	trustCF := os.Getenv("TRUST_CF_CONNECTING_IP") == "true"
+	browserScansEnabled := os.Getenv("BROWSER_SCANS_ENABLED") == "true"
 	allowedOrigins := httpapi.ParseAllowedOrigins(os.Getenv("ALLOWED_ORIGINS"))
 
 	// Stop cleanly on Ctrl+C or SIGTERM (docker stop), finishing in-flight requests.
@@ -76,7 +77,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           httpapi.NewRouter(scanStore, guard, logger, allowedOrigins, limits, trustCF, httpapi.NewScanStreams(updates.Subscribe, ctx.Done())),
+		Handler:           httpapi.NewRouter(scanStore, guard, logger, allowedOrigins, limits, trustCF, httpapi.NewScanStreams(updates.Subscribe, ctx.Done()), browserScansEnabled),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,

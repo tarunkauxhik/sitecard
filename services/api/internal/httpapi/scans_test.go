@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +35,68 @@ type resolverFunc func(context.Context, string, string) ([]netip.Addr, error)
 
 func (f resolverFunc) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
 	return f(ctx, network, host)
+}
+
+func TestBrowserScanAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		allow       func(context.Context) bool
+		wantChecks  []string
+		wantSkipped bool
+	}{
+		{"off", nil, []string{"headers", "dns_tls", "tech"}, false},
+		{"on", func(context.Context) bool { return true }, []string{"headers", "dns_tls", "tech", "perf", "screenshot"}, false},
+		{"at cap", func(context.Context) bool { return false }, []string{"headers", "dns_tls", "tech"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var saved db.Scan
+			h := scanHandler{
+				store: fakeStore{
+					create: func(_ context.Context, _ string, scan db.Scan) error { saved = scan; return nil },
+					get:    func(context.Context, string) (db.Scan, error) { return saved, nil },
+				},
+				guard: netguard.New(netguard.Config{Resolver: resolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+					return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+				})}),
+				allowBrowser: tc.allow,
+			}
+			post := httptest.NewRequest(http.MethodPost, "/v1/scans", strings.NewReader(`{"url":"https://example.com"}`))
+			post.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.post(rec, post)
+			if rec.Code != http.StatusAccepted || !slices.Equal(saved.ExpectedChecks, tc.wantChecks) || saved.BrowserSkipped != tc.wantSkipped {
+				t.Fatalf("POST = %d %s, scan = %+v", rec.Code, rec.Body, saved)
+			}
+			for _, response := range []string{rec.Body.String(), string(mustScanJSON(t, saved))} {
+				var body struct {
+					BrowserSkipped bool `json:"browser_skipped"`
+				}
+				if err := json.Unmarshal([]byte(response), &body); err != nil || body.BrowserSkipped != tc.wantSkipped {
+					t.Fatalf("response = %s, want browser_skipped = %t, err = %v", response, tc.wantSkipped, err)
+				}
+			}
+			// GET and the SSE stream share scanJSON, so this covers both.
+			var got struct {
+				ExpectedChecks []string `json:"expected_checks"`
+			}
+			if err := json.Unmarshal(mustScanJSON(t, saved), &got); err != nil || !slices.Equal(got.ExpectedChecks, tc.wantChecks) {
+				t.Fatalf("GET expected_checks = %v, want %v, err = %v", got.ExpectedChecks, tc.wantChecks, err)
+			}
+		})
+	}
+}
+
+func mustScanJSON(t *testing.T, scan db.Scan) []byte {
+	t.Helper()
+	get := httptest.NewRequest(http.MethodGet, "/v1/scans/"+scan.ID, nil)
+	get.SetPathValue("id", scan.ID)
+	rec := httptest.NewRecorder()
+	h := scanHandler{store: fakeStore{get: func(context.Context, string) (db.Scan, error) { return scan, nil }}}
+	h.get(rec, get)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET = %d %s", rec.Code, rec.Body)
+	}
+	return rec.Body.Bytes()
 }
 
 func TestPostScan(t *testing.T) {
@@ -112,7 +175,7 @@ func TestPostScan(t *testing.T) {
 			}
 			req.Header.Set("Content-Type", tc.mediaType)
 			rec := httptest.NewRecorder()
-			NewRouter(store, guard, logger, nil, nil, false, nil).ServeHTTP(rec, req)
+			NewRouter(store, guard, logger, nil, nil, false, nil, false).ServeHTTP(rec, req)
 
 			checkJSONResponse(t, rec, tc.want, tc.code)
 			switch tc.want {
@@ -154,7 +217,7 @@ func TestPostScanCancelsSlowStore(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/scans", strings.NewReader(`{"url":"example.com"}`)).WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	NewRouter(store, guard, slog.New(slog.NewJSONHandler(io.Discard, nil)), nil, nil, false, nil).ServeHTTP(rec, req)
+	NewRouter(store, guard, slog.New(slog.NewJSONHandler(io.Discard, nil)), nil, nil, false, nil, false).ServeHTTP(rec, req)
 	checkJSONResponse(t, rec, 503, "unavailable")
 }
 
@@ -203,7 +266,7 @@ func TestGetScan(t *testing.T) {
 			}
 			var logs strings.Builder
 			rec := httptest.NewRecorder()
-			NewRouter(store, nil, slog.New(slog.NewJSONHandler(&logs, nil)), nil, nil, false, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/scans/"+tc.id, nil))
+			NewRouter(store, nil, slog.New(slog.NewJSONHandler(&logs, nil)), nil, nil, false, nil, false).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/scans/"+tc.id, nil))
 			checkJSONResponse(t, rec, tc.want, tc.code)
 			if tc.code == "unavailable" && (!strings.Contains(logs.String(), `"scan_id":"`+id+`"`) || strings.Contains(rec.Body.String(), internalError)) {
 				t.Fatalf("body = %s, logs = %s", rec.Body, &logs)
@@ -217,8 +280,11 @@ func TestGetScan(t *testing.T) {
 				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 					t.Fatal(err)
 				}
-				if len(got) != len(want)+2 {
+				if len(got) != len(want)+3 {
 					t.Fatalf("body = %s, want fields %v", rec.Body, want)
+				}
+				if expected, err := json.Marshal(got["expected_checks"]); err != nil || string(expected) != `["headers","dns_tls","tech"]` {
+					t.Fatalf("expected_checks = %s, want the fast-scan default", expected)
 				}
 				for key, value := range want {
 					if gotValue, ok := got[key]; !ok || gotValue != value {

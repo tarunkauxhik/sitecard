@@ -164,6 +164,35 @@ func redisLimiter(t *testing.T) *Limiter {
 	return limiter
 }
 
+func TestBrowserQuotaIsSharedAndIndependent(t *testing.T) {
+	first, second := redisLimiter(t), redisLimiter(t)
+	second.redis.prefix = first.redis.prefix
+	for i := range 120 {
+		limiter := []*Limiter{first, second}[i%2]
+		if !limiter.AllowBrowser(t.Context()) {
+			t.Fatalf("browser request %d was denied", i+1)
+		}
+	}
+	for _, limiter := range []*Limiter{first, second} {
+		if limiter.AllowBrowser(t.Context()) {
+			t.Fatal("browser quota allowed more than 120 scans")
+		}
+		if limiter.AllowPost(t.Context(), netip.MustParseAddr("203.0.113.1")) != 0 {
+			t.Fatal("browser quota affected fast scan admission")
+		}
+	}
+	ttl, err := first.redis.client.PTTL(t.Context(), first.redis.prefix+"browser:global").Result()
+	if err != nil || ttl < 59*time.Minute || ttl > time.Hour {
+		t.Fatalf("browser quota TTL = %v, err = %v", ttl, err)
+	}
+}
+
+func TestBrowserQuotaWithoutRedis(t *testing.T) {
+	if (&Limiter{}).AllowBrowser(t.Context()) {
+		t.Fatal("admitted a browser scan without a global quota store")
+	}
+}
+
 func newTestLimiter(t *testing.T, url string, logger *slog.Logger) *Limiter {
 	t.Helper()
 	limiter, err := New(url, logger)

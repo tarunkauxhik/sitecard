@@ -11,7 +11,7 @@ import (
 
 // NewRouter returns the api's HTTP handler with all routes registered.
 // allowedOrigins gets CORS on the scan routes only; nil or empty sends no CORS headers.
-func NewRouter(store ScanStore, guard *netguard.Guard, logger *slog.Logger, allowedOrigins map[string]bool, limits *ratelimit.Limiter, trustCF bool, streams *ScanStreams) http.Handler {
+func NewRouter(store ScanStore, guard *netguard.Guard, logger *slog.Logger, allowedOrigins map[string]bool, limits *ratelimit.Limiter, trustCF bool, streams *ScanStreams, browserScansEnabled bool) http.Handler {
 	if limits == nil {
 		limits = &ratelimit.Limiter{}
 	}
@@ -22,6 +22,9 @@ func NewRouter(store ScanStore, guard *netguard.Guard, logger *slog.Logger, allo
 		logger = slog.Default()
 	}
 	scans := scanHandler{store: store, guard: guard, logger: logger}
+	if browserScansEnabled {
+		scans.allowBrowser = limits.AllowBrowser
+	}
 	cors := func(h http.HandlerFunc) http.HandlerFunc { return withCORS(allowedOrigins, h) }
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)

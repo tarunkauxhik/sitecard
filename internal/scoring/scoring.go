@@ -1,9 +1,17 @@
 package scoring
 
-const ScoreVersion = 1
+import (
+	"encoding/json"
+	"strconv"
+	"strings"
+)
+
+const ScoreVersion = 2
 
 type Finding struct {
-	Severity string `json:"severity"`
+	ID       string          `json:"id"`
+	Severity string          `json:"severity"`
+	Evidence json.RawMessage `json:"evidence"`
 }
 
 type CheckResult struct {
@@ -15,6 +23,7 @@ type CheckResult struct {
 type CheckScores struct {
 	Headers *int `json:"headers"`
 	DNSTLS  *int `json:"dns_tls"`
+	Perf    *int `json:"perf,omitempty"`
 }
 
 type Scores struct {
@@ -32,26 +41,36 @@ func Calculate(results []CheckResult) Scores {
 			continue
 		}
 		var checkScore **int
+		score := 100
 		switch result.Check {
 		case "headers":
 			checkScore = &scores.Checks.Headers
 		case "dns_tls":
 			checkScore = &scores.Checks.DNSTLS
+		case "perf":
+			var ok bool
+			score, ok = performanceScore(result.Findings)
+			if !ok {
+				continue
+			}
+			checkScore = &scores.Checks.Perf
 		default:
 			continue
 		}
 
-		score := 100
+		penalty := 0
 		for _, finding := range result.Findings {
 			switch finding.Severity {
 			case "critical":
 				hasCritical = true
-				score -= 40
+				penalty += 40
 			case "warning":
-				score -= 15
+				penalty += 15
 			}
 		}
-		score = max(0, score)
+		if result.Check != "perf" {
+			score = max(0, score-penalty)
+		}
 		*checkScore = &score
 		total += score
 		count++
@@ -75,4 +94,22 @@ func Calculate(results []CheckResult) Scores {
 	scores.Overall = &overall
 	scores.Grade = &grade
 	return scores
+}
+
+func performanceScore(findings []Finding) (int, bool) {
+	for _, finding := range findings {
+		if finding.ID != "perf.score" {
+			continue
+		}
+		var evidence string
+		if json.Unmarshal(finding.Evidence, &evidence) != nil {
+			continue
+		}
+		value, ok := strings.CutSuffix(evidence, "/100")
+		score, err := strconv.Atoi(value)
+		if ok && err == nil && score >= 0 && score <= 100 && strconv.Itoa(score) == value {
+			return score, true
+		}
+	}
+	return 0, false
 }

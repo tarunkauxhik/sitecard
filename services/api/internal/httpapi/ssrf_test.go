@@ -24,7 +24,7 @@ func TestSSRF(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/v1/scans", strings.NewReader(`{"url":`+strconv.Quote(input)+`}`))
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
-		NewRouter(store, guard, nil, nil, nil, false, nil).ServeHTTP(response, request)
+		NewRouter(store, guard, nil, nil, nil, false, nil, false).ServeHTTP(response, request)
 		if response.Code == http.StatusAccepted {
 			if stored != 1 {
 				t.Fatalf("accepted request wrote %d scans, want 1", stored)

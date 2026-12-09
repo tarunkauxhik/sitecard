@@ -63,7 +63,7 @@ func TestScanRateLimitBeforeWork(t *testing.T) {
 		t.Fatal("limited request reached DNS")
 		return nil, nil
 	})})
-	router := NewRouter(store, guard, nil, ParseAllowedOrigins(origin), nil, true, nil)
+	router := NewRouter(store, guard, nil, ParseAllowedOrigins(origin), nil, true, nil, false)
 	post := func(ip string, blocked bool) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, "/v1/scans", nil)
