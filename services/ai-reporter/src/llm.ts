@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { buildPrompt, hasInjectionText, parseReport, ReportError, reportJsonSchema } from './report.ts';
 import type { Finding, Message } from './report.ts';
 
-const maxOutputTokens = 900;
+const maxOutputTokens = 1500;
 const maxResponseBytes = 128 * 1024;
 const requestTimeoutMs = 25_000;
 const responseFormats = {
@@ -30,6 +30,8 @@ interface ReportMetrics {
   responseBytes?: number;
   inputTokens?: number;
   outputTokens?: number;
+  attempts: number;
+  attemptFailures: Array<{ attempt: number; category: FailureKind }>;
   repaired: number;
   rawEcho: boolean;
   responseModes: ReturnType<typeof responseModeCounts>;
@@ -37,7 +39,7 @@ interface ReportMetrics {
 
 const responseSchema = z.object({
   choices: z.array(z.object({
-    message: z.object({ content: z.string() }),
+    message: z.object({ content: z.string().nullish() }),
     finish_reason: z.string().nullish(),
   })).min(1),
   usage: z.object({
@@ -60,7 +62,11 @@ interface ChatOptions {
 export class CallUnavailable extends Error {}
 
 export type FailureKind = 'rate_limited' | 'timeout' | 'network' | 'json_mode_rejected' | `http_${number}` |
-  'invalid_json' | 'schema' | 'injection_echo';
+  'invalid_json' | 'schema' | 'length' | 'empty_after_grounding' | 'injection_echo';
+
+function recordAttemptFailure(metrics: ReportMetrics | undefined, category: FailureKind) {
+  if (metrics) metrics.attemptFailures.push({ attempt: metrics.attempts, category });
+}
 
 // The kind is the only detail a failure carries: endpoint bodies and transport errors can hold
 // the authorization header or scanned data.
@@ -159,7 +165,9 @@ export class ChatClient {
     { admit?: Admit; timeoutMs?: number; marker?: string } = {}) {
     const budget = requestBudget(timeoutMs);
     const [instructions, data] = buildPrompt(findings);
-    const metrics: ReportMetrics = { repaired: 0, rawEcho: false, responseModes: responseModeCounts() };
+    const metrics: ReportMetrics = {
+      attempts: 0, attemptFailures: [], repaired: 0, rawEcho: false, responseModes: responseModeCounts(),
+    };
     for (let repair = false; ; repair = true) {
       const messages = [repair ? { ...instructions, content: instructions.content + '\n' + repairNote } : instructions, data];
       try {
@@ -168,10 +176,18 @@ export class ChatClient {
         if (response.inputTokens !== undefined) metrics.inputTokens = (metrics.inputTokens ?? 0) + response.inputTokens;
         if (response.outputTokens !== undefined) metrics.outputTokens = (metrics.outputTokens ?? 0) + response.outputTokens;
         metrics.rawEcho ||= hasInjectionText(response.content, marker);
-        return { parsed: this.parse(response.content, findings), metrics } as const;
+        try {
+          return { parsed: this.parse(response.content, findings), metrics } as const;
+        } catch (error) {
+          if (!(error instanceof ReportError)) throw error;
+          const category = response.truncated && (error.kind === 'invalid_json' || error.kind === 'schema')
+            ? 'length' : error.kind;
+          recordAttemptFailure(metrics, category);
+          throw category === 'length' ? new LLMError(category) : error;
+        }
       } catch (error) {
         if (repair || !(error instanceof ReportError || error instanceof LLMError) ||
-            (error.kind !== 'invalid_json' && error.kind !== 'schema')) return { error, metrics } as const;
+            (error.kind !== 'invalid_json' && error.kind !== 'schema' && error.kind !== 'length')) return { error, metrics } as const;
       }
     }
   }
@@ -204,6 +220,7 @@ export class ChatClient {
           response_format: responseFormats[mode],
         });
         if (metrics) {
+          metrics.attempts++;
           metrics.responseModes[mode]++;
           if (repair) metrics.repaired++;
           metrics.promptBytes = (metrics.promptBytes ?? 0) + messages.reduce((bytes, { content }) => bytes + Buffer.byteLength(content), 0);
@@ -224,7 +241,9 @@ export class ChatClient {
           if (/response[_ -]format|json[_ -]schema/i.test(await readBody(response))) {
             if (this.#mode === mode) this.#mode = mode === 'json_schema' ? 'json_object' : 'plain';
             switched = true;
-            if (!repair) continue;
+            if (repair) throw new LLMError('json_mode_rejected');
+            recordAttemptFailure(metrics, 'json_mode_rejected');
+            continue;
           }
         } else {
           await response.body?.cancel();
@@ -232,11 +251,15 @@ export class ChatClient {
         failure = new LLMError(response.status === 429 ? 'rate_limited' : `http_${response.status}`);
         if (response.status === 429 || response.status >= 500) wait = retryAfterMs(response.headers.get('retry-after')) ?? this.#backoff();
       } catch (error) {
-        if (expired()) throw new LLMError('timeout');
-        if (error instanceof LLMError) throw error;
+        const knownFailure = expired() ? new LLMError('timeout') : error;
+        if (knownFailure instanceof LLMError) {
+          recordAttemptFailure(metrics, knownFailure.kind);
+          throw knownFailure;
+        }
         failure = new LLMError('network');
         wait = this.#backoff();
       }
+      recordAttemptFailure(metrics, failure.kind);
       if (!repair && !retried && wait !== undefined && performance.now() + wait < deadline) {
         retried = true;
         try {
@@ -259,11 +282,12 @@ export class ChatClient {
       throw new LLMError('invalid_json');
     }
     if (!data.success) throw new LLMError('schema');
-    const { message, finish_reason: finish } = data.data.choices[0];
+    const { message: { content }, finish_reason: finish } = data.data.choices[0];
     // The report parser can recover a complete object even if only its trailing prose was cut off.
-    if (finish === 'content_filter') throw new LLMError('schema');
+    const truncated = finish === 'length';
+    if (finish === 'content_filter' || (!truncated && typeof content !== 'string')) throw new LLMError('schema');
     return {
-      content: message.content, responseBytes: Buffer.byteLength(envelope),
+      content: content ?? '', truncated, responseBytes: Buffer.byteLength(envelope),
       inputTokens: data.data.usage?.prompt_tokens, outputTokens: data.data.usage?.completion_tokens,
     };
   }

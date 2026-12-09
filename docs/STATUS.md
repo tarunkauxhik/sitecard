@@ -171,7 +171,11 @@ Done:
   logs count repair requests and output modes.
   On `fix/ai-fewer-fixes`, the prompt and model schema cap answers at five fixes, critical first.
   The model hit the 900-token cap on the largest real fixture and timed out on another. The
-  token limit stays at 900. Template fills can bring the final report to eight fixes.
+  final report can include up to eight fixes with template fills.
+  On `fix/ai-prod-tokens`, the output limit is 1,500 tokens. Reporter logs record each failed
+  attempt's category and number. Unusable truncated replies count as `length` and get one repair
+  within the original deadline. The eval now has 30 fixtures, including five invented scans with
+  all five checks and 12–18 findings per scan.
 
 - CI speedup is implemented on `ci/speed`. PRs run checks for changed areas and `ci-ok` gates
   the result. Main pushes run the full suite. Buildx uses a GHCR cache and the two isolation
@@ -357,3 +361,8 @@ headers for GitHub Pages detection. The regression covers `github.com` and a Pag
 `task test` with local Postgres, Kafka and Redis, `task lint`, the web production build and typecheck,
 and the worker-browser checks passed.
 Production ARM timing is pending release verification.
+
+Verification (2026-12-09), `fix/ai-prod-tokens`. `task lint` (including reporter typecheck) and
+`task test` with local Postgres, Kafka and Redis passed. All 80 reporter tests ran. The mock eval
+passed all 30 fixtures and met the pass bar. Next, run `npm run eval -- --check` from
+`services/ai-reporter` against the configured endpoint.

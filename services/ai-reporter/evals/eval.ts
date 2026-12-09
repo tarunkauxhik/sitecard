@@ -14,7 +14,7 @@ const fixtureSchema = z.array(z.object({
   name: z.string(),
   injection_marker: z.string().optional(),
   findings: z.array(findingSchema),
-})).length(25);
+})).length(30);
 
 export interface Fixture {
   name: string;
@@ -22,7 +22,7 @@ export interface Fixture {
   findings: Finding[];
 }
 
-export type Category = 'ok' | 'empty_after_grounding' | FailureKind;
+export type Category = 'ok' | FailureKind;
 
 export interface ScanResult {
   name: string;
