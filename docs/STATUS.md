@@ -392,3 +392,9 @@ warning-only reports lead with the first ranked fix, including standard and gap-
 `task test` (73 web and 81 reporter tests), `task lint`, the production build, and the 30-fixture
 mock eval passed. Chrome verified the report at 320px and confirmed the Next.js indicator was
 absent from both production routes.
+
+Reporter summary follow-up (2026-12-10), `fix/ai-summary-lead`. Preserve substantive summaries
+and remove an opening sentence that only states there are no critical findings. Use the first
+ranked fix if no summary text remains. The change applies to generated and cached reports and
+keeps prompt version 4. `task test` (82 reporter tests), `task lint`, and the 30-fixture mock eval
+passed.

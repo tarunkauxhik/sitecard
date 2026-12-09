@@ -26,6 +26,8 @@ interface ReporterOptions {
   now?: () => number;
 }
 
+const sentences = new Intl.Segmenter('en', { granularity: 'sentence' });
+
 export function createReporter({ chat, admit, cache, log, now = Date.now }: ReporterOptions) {
   let failures = 0;
   let openUntil = 0;
@@ -35,8 +37,11 @@ export function createReporter({ chat, admit, cache, log, now = Date.now }: Repo
     let metrics: Awaited<ReturnType<ChatClient['generateReport']>>['metrics'] | undefined;
     let filledReport: Report | undefined;
     const finish = (report: Report, source: ReportRecord['source']): ReportRecord => {
-      if (!findings.some(({ severity }) => severity === 'critical')) {
-        report = { ...report, summary: prioritySummary(findings, report.fixes) };
+      const summary = report.summary.trimStart();
+      if (/^(?:there (?:are|were) )?no critical\b/i.test(summary)) {
+        const [opening] = sentences.segment(summary);
+        const remaining = summary.slice(opening.segment.length).trimStart();
+        report = { ...report, summary: remaining || prioritySummary(findings, report.fixes) };
       }
       log?.({ source, latency_ms: Math.round(performance.now() - started), prompt_bytes: metrics?.promptBytes,
         response_bytes: metrics?.responseBytes, input_tokens: metrics?.inputTokens, output_tokens: metrics?.outputTokens,
