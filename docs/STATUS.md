@@ -392,3 +392,11 @@ warning-only reports lead with the first ranked fix, including standard and gap-
 `task test` (73 web and 81 reporter tests), `task lint`, the production build, and the 30-fixture
 mock eval passed. Chrome verified the report at 320px and confirmed the Next.js indicator was
 absent from both production routes.
+
+UI part 2 (2026-12-10), `feat/ui-part2`. The architecture page and header link are in place.
+The landing cover prerenders, while report previews use the stored grade and hostname and show
+unissued states when needed. The not-found and runtime-error pages offer a single recovery action.
+`task test` (78 web tests), `task lint`, and the production build passed. Chrome verified visible
+keyboard focus and layout at 375px, runtime retry, and 1200 × 630 previews. Lighthouse scored 100
+in all four categories in both themes on `/`, with zero layout shift and 149,944 bytes of initial
+JavaScript transferred.
