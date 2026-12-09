@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly Sitecard restore test on Sunday at 04:00 IST
+
+[Timer]
+OnCalendar=Sun *-*-* 04:00:00 Asia/Kolkata
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

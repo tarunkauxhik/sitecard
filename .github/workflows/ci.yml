@@ -64,6 +64,11 @@ jobs:
             deploy:
               - 'deploy/**'
               - 'compose.yaml'
+            backup:
+              - 'deploy/backup/**'
+              - 'internal/db/migrations/**'
+              - 'cmd/migrate/**'
+              - 'compose.yaml'
             workflows:
               - '.github/workflows/**'
               - '.github/actions/**'
@@ -314,6 +319,49 @@ jobs:
       - run: npm test
       - run: npm run eval:mock
 
+  backup:
+    needs: changes
+    if: >-
+      github.event_name == 'push' ||
+      contains(fromJSON(needs.changes.outputs.areas), 'backup') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'workflows')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: Test retention and upload
+        run: bash deploy/backup/backup_test.sh
+      # Project "sitecard" matches production, so the scripts use their default project.
+      - name: Start Postgres
+        run: docker compose -p sitecard up -d --wait postgres
+      - name: Migrate and seed
+        env:
+          DATABASE_URL: postgres://sitecard:sitecard_dev@127.0.0.1:5432/sitecard?sslmode=disable
+        run: |
+          go run ./cmd/migrate
+          docker compose -p sitecard exec -T postgres psql -X -v ON_ERROR_STOP=1 -U sitecard -d sitecard <<'SQL'
+          WITH site AS (INSERT INTO sites (domain) VALUES ('example.com') RETURNING id)
+          INSERT INTO scans (id, site_id, url, status, trigger, requested_at, completed_at, deadline_at)
+          SELECT gen_random_uuid(), site.id, 'https://example.com/' || n, 'done', 'user',
+                 now(), now(), now() + interval '1 minute'
+          FROM site, generate_series(1, 3) AS n;
+          SQL
+      - name: Back up and test the restore
+        env:
+          BACKUP_DIR: ${{ runner.temp }}/backups
+          BACKUP_COMPOSE_FILE: compose.yaml
+        run: |
+          bash deploy/backup/pg_backup.sh --local-only
+          # The restore must reach the newest migration in the repository.
+          EXPECTED_MIGRATION=$(find internal/db/migrations -name '*.sql' -printf '%f\n' | sed -n 's/^0*\([0-9][0-9]*\)_.*\.sql$/\1/p' | sort -n | tail -n 1)
+          export EXPECTED_MIGRATION
+          bash deploy/backup/restore_test.sh
+
   image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [go, contracts, secrets, ai-reporter]
@@ -361,7 +409,7 @@ jobs:
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [image, web, egress-proxy, worker-browser, browser-isolation]
+    needs: [image, web, egress-proxy, worker-browser, browser-isolation, backup]
     runs-on: ubuntu-24.04-arm
     permissions: {}
     concurrency:
@@ -386,7 +434,7 @@ jobs:
 
   ci-ok:
     if: always()
-    needs: [changes, go, contracts, web, secrets, egress-proxy, worker-browser, browser-isolation, ai-reporter, image, deploy]
+    needs: [changes, go, contracts, web, secrets, egress-proxy, worker-browser, browser-isolation, ai-reporter, backup, image, deploy]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

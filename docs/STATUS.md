@@ -200,6 +200,8 @@ Next:
 5. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
    `PLAYBOOK.md` section 6, VM setup step 9.
 6. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
+7. After merging `feat/backups`, set up age, rclone, the env file and the timers on the VM
+   (`PLAYBOOK.md` section 6, "Backups"). Run both services once by hand, then enable the timers.
 
 Open problems:
 
@@ -393,7 +395,6 @@ warning-only reports lead with the first ranked fix, including standard and gap-
 mock eval passed. Chrome verified the report at 320px and confirmed the Next.js indicator was
 absent from both production routes.
 
-<<<<<<< HEAD
 UI part 2 (2026-12-10), `feat/ui-part2`. The architecture page and header link are in place.
 The landing cover prerenders, while report previews use the stored grade and hostname and show
 unissued states when needed. The not-found and runtime-error pages offer a single recovery action.
@@ -406,10 +407,20 @@ Follow-up fixes: a plainer site description, a one-day immutable cache for final
 browser isolation with a link to the source. `task test` (78 web tests) and `task lint` passed. One
 `task test` run failed to load all 13 web suites ("Vitest failed to find the current suite"), then
 passed on rerun; the cause is not known.
-=======
+
 Reporter summary follow-up (2026-12-10), `fix/ai-summary-lead`. Preserve substantive summaries
 and remove an opening sentence that only states there are no critical findings. Use the first
 ranked fix if no summary text remains. The change applies to generated and cached reports and
 keeps prompt version 4. `task test` (82 reporter tests), `task lint`, and the 30-fixture mock eval
 passed.
->>>>>>> origin/main
+
+Backups (2026-12-10), `feat/backups`. `deploy/backup/pg_backup.sh` dumps Postgres and its roles
+nightly, writes checksums, encrypts with age, uploads with rclone, and keeps 7 daily and 4 weekly
+sets locally and remotely. `restore_test.sh` restores the newest set into a throwaway Postgres with
+no network and checks tables, scan rows and the goose version. systemd units run both as `deploy`.
+A new CI `backup` job runs them against a migrated, seeded Postgres. `backup_test.sh` passed in
+Debian with fake tools, and mutating retention or encryption made it fail. A real local
+backup and restore against Docker Postgres passed in about 1 s. The wrong-version, corrupted-dump and
+empty-scans cases each exited 1 and left no container behind. shellcheck, actionlint and
+`systemd-analyze calendar` passed. `task test` and `task lint` cover no shell scripts; see the PR
+for their results. Removed leftover merge markers from the end of this file.
