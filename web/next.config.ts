@@ -1,16 +1,16 @@
 import type { NextConfig } from "next";
 
 // React's dev build needs eval for debugging features; production never gets 'unsafe-eval'.
-const devEval = process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : "";
+const isDev = process.env.NODE_ENV === "development";
 
 // 'unsafe-inline' scripts: Next.js inlines its bootstrap scripts, and nonces would force
 // every page to render dynamically. Evidence is rendered as text, so no user HTML reaches the DOM.
 const csp = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${devEval}`,
+  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
-  "connect-src 'self' https://api.viratkohli.tech http://localhost:8090",
+  `connect-src 'self' https://api.viratkohli.tech${isDev ? " http://localhost:8090" : ""}`,
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",

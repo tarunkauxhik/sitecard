@@ -45,6 +45,7 @@ export type Scan = {
   url: string;
   status: ScanStatus;
   requested_at: string;
+  deadline_at?: string;
   completed_at: string | null;
   checks: CheckResult[];
   score: ScanScore | null;
@@ -159,7 +160,7 @@ export function scanReportPath(scan: ScanSubmission): string {
 }
 
 export async function getScan(id: string, signal?: AbortSignal): Promise<Scan> {
-  return (await request(`/v1/scans/${encodeURIComponent(id)}`, { signal })) as Scan;
+  return (await request(`/v1/scans/${encodeURIComponent(id)}`, { signal, cache: "no-store" })) as Scan;
 }
 
 export function scanEventsURL(id: string): string {

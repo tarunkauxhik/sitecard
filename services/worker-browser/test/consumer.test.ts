@@ -27,6 +27,22 @@ test('commits only after both results have been acknowledged', async () => {
   assert.deepEqual(calls, ['scan', 'perf:ok', 'screenshot:ok', 'commit']);
 });
 
+test('caps the browser audit at 45 seconds or the earlier task deadline', async (t) => {
+  const now = Date.parse('2026-12-09T10:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  for (const remaining of [50_000, 18_000]) {
+    const { delivery } = fakes();
+    const task = Buffer.from(JSON.stringify({ ...JSON.parse(value.toString()),
+      deadline: new Date(now + remaining).toISOString() }));
+    let scanDeadline: number | undefined;
+    await processRecord(task, delivery, async (_url, deadline) => {
+      scanDeadline = deadline;
+      return success;
+    });
+    assert.equal(scanDeadline, now + Math.min(remaining, 45_000));
+  }
+});
+
 test('poison tasks go straight to the DLQ before committing', async () => {
   const { calls, delivery, scan, wait } = fakes();
   await processRecord(Buffer.from('malformed'), delivery, scan, wait);

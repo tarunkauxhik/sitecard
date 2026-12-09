@@ -95,6 +95,10 @@ func TestReportCache(t *testing.T) {
 		{"empty Redis", "redis", "", false, true, "done"},
 		{"Redis unavailable", "unreachable", "", false, true, "done"},
 		{"failed scan ignored by both stores", "redis", "failed", false, false, ""},
+		{"ignores a timed out scan even with a Redis pointer", "redis", "timeout", false, false, ""},
+		{"ignores a failed check via Postgres", "disabled", "failed check", false, false, ""},
+		{"ignores a missing expected check", "redis", "missing", false, false, ""},
+		{"ignores a policy block via Postgres", "disabled", "policy block", false, false, ""},
 		{"expired Redis and Postgres entries", "redis", "done", true, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,8 +112,21 @@ func TestReportCache(t *testing.T) {
 			if status == "" {
 				status = "done"
 			}
-			f.finish(t, first.ID, status, at)
-			if tc.redisStatus != "" {
+			if tc.wantHit || tc.expired {
+				f.finish(t, first.ID, status, at)
+			} else {
+				if status != "failed" {
+					firstCheck := map[string]string{"timeout": "timeout", "failed check": "failed", "policy block": "blocked", "missing": ""}[status]
+					if firstCheck != "" {
+						f.addFinding(t, first.ID, "headers", firstCheck, false)
+					}
+					f.addFinding(t, first.ID, "dns_tls", "ok", false)
+					f.addFinding(t, first.ID, "tech", "ok", false)
+					status = "partial"
+				}
+				f.markCompleted(t, first.ID, status, at)
+			}
+			if tc.mode == "redis" && tc.redisStatus != "" {
 				f.setRedis(t, f.cacheKey, first.ID)
 			}
 			if tc.redisStatus == "partial" {
@@ -121,6 +138,7 @@ func TestReportCache(t *testing.T) {
 				if err != nil || newer == "" {
 					t.Fatalf("insert newer report: %v", err)
 				}
+				f.finish(t, newer, "done", time.Now())
 			}
 			if tc.wantHit {
 				got := readSubmission(t, f.post(1, false), http.StatusOK)
@@ -137,6 +155,9 @@ func TestReportCache(t *testing.T) {
 			got := readSubmission(t, f.post(1, false), http.StatusAccepted)
 			if got.Cached || got.Coalesced || got.ID == first.ID {
 				t.Fatalf("new scan response = %+v", got)
+			}
+			if scan, err := f.store.GetScan(f.ctx, first.ID); err != nil || scan.Status != status {
+				t.Fatalf("original report = %+v, %v", scan, err)
 			}
 			f.assertCounts(t, 2, 2)
 		})
@@ -387,6 +408,7 @@ func newCacheFixtureForPath(t testing.TB, mode, path string) *cacheFixture {
 		defer cancel()
 		for _, q := range []string{
 			"DELETE FROM outbox WHERE key IN (SELECT id::text FROM scans WHERE url = $1)",
+			"DELETE FROM findings WHERE scan_id IN (SELECT id FROM scans WHERE url = $1)",
 			"DELETE FROM scans WHERE url = $1",
 		} {
 			if _, err := conn.Exec(cleanup, q, f.url); err != nil {
@@ -436,6 +458,26 @@ func readSubmission(t testing.TB, rec *httptest.ResponseRecorder, status int) su
 }
 
 func (f *cacheFixture) finish(t testing.TB, id, status string, at time.Time) {
+	t.Helper()
+	if status == "partial" {
+		f.addFinding(t, id, "headers", "blocked", true)
+	} else {
+		f.addFinding(t, id, "headers", "ok", false)
+	}
+	f.addFinding(t, id, "dns_tls", "ok", false)
+	f.addFinding(t, id, "tech", "ok", false)
+	f.markCompleted(t, id, status, at)
+}
+
+func (f *cacheFixture) addFinding(t testing.TB, id, check, status string, botBlocked bool) {
+	t.Helper()
+	if _, err := f.conn.Exec(f.ctx, `INSERT INTO findings (scan_id, "check", status, payload, duration_ms)
+		VALUES ($1, $2, $3, jsonb_build_object('blocked_by_bot_protection', $4::boolean), 0)`, id, check, status, botBlocked); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *cacheFixture) markCompleted(t testing.TB, id, status string, at time.Time) {
 	t.Helper()
 	if _, err := f.conn.Exec(f.ctx, "UPDATE scans SET status = $2, completed_at = $3 WHERE id = $1", id, status, at); err != nil {
 		t.Fatal(err)

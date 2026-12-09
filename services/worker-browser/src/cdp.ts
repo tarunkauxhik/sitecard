@@ -21,7 +21,7 @@ export async function connectBrowser() {
   socket.on('error', () => socket.destroy());
   socket.on('close', () => transport.onclose?.());
   try {
-    return await puppeteer.connect({ transport, defaultViewport: null, protocolTimeout: 25_000 });
+    return await puppeteer.connect({ transport, defaultViewport: null, protocolTimeout: 45_000 });
   } catch (error) {
     socket.destroy();
     throw error;

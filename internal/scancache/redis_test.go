@@ -21,7 +21,7 @@ func TestCompleteRedis(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(cache.Close)
-	for _, status := range []string{"done", "partial", "failed"} {
+	for _, eligible := range []bool{true, false} {
 		for _, ownsKey := range []bool{true, false} {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -40,18 +40,18 @@ func TestCompleteRedis(t *testing.T) {
 			if acquired, _, err := cache.Claim(ctx, keys, owner); err != nil || !acquired {
 				t.Fatalf("claim = %t, %v", acquired, err)
 			}
-			if err := cache.Complete(ctx, keys, "completed", status); err != nil {
+			if err := cache.Complete(ctx, keys, "completed", eligible); err != nil {
 				t.Fatal(err)
 			}
 			got, err := cache.client.Get(ctx, keys.inflight).Result()
 			if ownsKey && !errors.Is(err, redis.Nil) || !ownsKey && (err != nil || got != owner) {
-				t.Fatalf("%s completion with owner %q left inflight=%q, %v", status, owner, got, err)
+				t.Fatalf("completion (eligible=%t) with owner %q left inflight=%q, %v", eligible, owner, got, err)
 			}
 			id, err := cache.Cached(ctx, keys)
-			if err != nil || status == "failed" && id != "" || status != "failed" && id != "completed" {
-				t.Fatalf("%s completion cached %q, %v", status, id, err)
+			if err != nil || !eligible && id != "" || eligible && id != "completed" {
+				t.Fatalf("completion (eligible=%t) cached %q, %v", eligible, id, err)
 			}
-			if status != "failed" {
+			if eligible {
 				ttl, err := cache.client.TTL(ctx, keys.cached).Result()
 				if err != nil || ttl < 24*time.Hour-time.Second || ttl > 24*time.Hour {
 					t.Fatalf("cache TTL = %s, %v", ttl, err)

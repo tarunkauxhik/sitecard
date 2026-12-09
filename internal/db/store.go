@@ -18,6 +18,14 @@ import (
 
 const queryTimeout = 3 * time.Second
 
+const cacheEligibleChecks = `cardinality(expected_checks) > 0 AND NOT EXISTS (
+	SELECT 1 FROM unnest(expected_checks) AS expected(name)
+	WHERE NOT EXISTS (
+		SELECT 1 FROM findings f WHERE f.scan_id = scans.id AND f."check" = expected.name
+		AND (f.status = 'ok' OR (f.status = 'blocked' AND f.payload->'blocked_by_bot_protection' = 'true'::jsonb))
+	)
+)`
+
 var ErrScanNotFound = errors.New("scan not found")
 
 type Scan struct {
@@ -29,6 +37,7 @@ type Scan struct {
 	DeadlineAt     time.Time
 	ExpectedChecks []string
 	BrowserSkipped bool
+	CacheEligible  bool
 	Checks         []CheckResult
 	Score          *Score
 }
@@ -91,7 +100,7 @@ func (s *Store) CreateScan(ctx context.Context, domain string, scan Scan) (Scan,
 			if insert.RowsAffected() == 1 {
 				break
 			}
-			accepted, err = readScanSummary(tx.QueryRow(ctx, `SELECT id, url, status, completed_at, browser_skipped
+			accepted, err = readScanSummary(tx.QueryRow(ctx, `SELECT id, url, status, completed_at, browser_skipped, false
 				FROM scans WHERE url_hash = sitecard_url_hash($1) AND url = $1 AND status IN ('queued', 'running')`, scan.URL))
 			if err == nil {
 				return nil
@@ -128,7 +137,8 @@ func (s *Store) CreateScan(ctx context.Context, domain string, scan Scan) (Scan,
 func (s *Store) GetScanSummary(ctx context.Context, id string) (Scan, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	scan, err := readScanSummary(s.pool.QueryRow(ctx, `SELECT id, url, status, completed_at, browser_skipped
+	scan, err := readScanSummary(s.pool.QueryRow(ctx, `SELECT id, url, status, completed_at, browser_skipped,
+		CASE WHEN status IN ('done', 'partial') THEN `+cacheEligibleChecks+` ELSE false END
 		FROM scans WHERE id = $1::text::uuid`, id))
 	if err != nil && !errors.Is(err, ErrScanNotFound) {
 		err = &queryError{"get scan summary", err}
@@ -139,9 +149,10 @@ func (s *Store) GetScanSummary(ctx context.Context, id string) (Scan, error) {
 func (s *Store) FindCachedScan(ctx context.Context, url string) (Scan, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	scan, err := readScanSummary(s.pool.QueryRow(ctx, `SELECT id, url, status, completed_at, browser_skipped
+	scan, err := readScanSummary(s.pool.QueryRow(ctx, `SELECT id, url, status, completed_at, browser_skipped, true
 		FROM scans WHERE url_hash = sitecard_url_hash($1) AND url = $1 AND status IN ('done', 'partial')
 		AND completed_at > statement_timestamp() - interval '24 hours'
+		AND `+cacheEligibleChecks+`
 		ORDER BY completed_at DESC LIMIT 1`, url))
 	if err != nil && !errors.Is(err, ErrScanNotFound) {
 		err = &queryError{"find cached scan", err}
@@ -151,7 +162,7 @@ func (s *Store) FindCachedScan(ctx context.Context, url string) (Scan, error) {
 
 func readScanSummary(row pgx.Row) (Scan, error) {
 	var scan Scan
-	err := row.Scan(&scan.ID, &scan.URL, &scan.Status, &scan.CompletedAt, &scan.BrowserSkipped)
+	err := row.Scan(&scan.ID, &scan.URL, &scan.Status, &scan.CompletedAt, &scan.BrowserSkipped, &scan.CacheEligible)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Scan{}, ErrScanNotFound
 	}
@@ -162,7 +173,7 @@ func (s *Store) GetScan(ctx context.Context, id string) (Scan, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	var scan Scan
-	err := s.pool.QueryRow(ctx, `SELECT scans.id, url, status, requested_at, completed_at, expected_checks, browser_skipped,
+	err := s.pool.QueryRow(ctx, `SELECT scans.id, url, status, requested_at, deadline_at, completed_at, expected_checks, browser_skipped,
 		COALESCE((SELECT jsonb_agg(jsonb_build_object(
 			'check', "check", 'status', status, 'duration_ms', duration_ms,
 			'error', payload->'error', 'findings', payload->'findings',
@@ -170,7 +181,7 @@ func (s *Store) GetScan(ctx context.Context, id string) (Scan, error) {
 		) ORDER BY "check") FROM findings WHERE scan_id = scans.id), '[]'::jsonb),
 		reports.scores || jsonb_build_object('version', reports.score_version)
 		FROM scans LEFT JOIN reports ON reports.scan_id = scans.id WHERE scans.id = $1::text::uuid`, id).
-		Scan(&scan.ID, &scan.URL, &scan.Status, &scan.RequestedAt, &scan.CompletedAt, &scan.ExpectedChecks, &scan.BrowserSkipped, &scan.Checks, &scan.Score)
+		Scan(&scan.ID, &scan.URL, &scan.Status, &scan.RequestedAt, &scan.DeadlineAt, &scan.CompletedAt, &scan.ExpectedChecks, &scan.BrowserSkipped, &scan.Checks, &scan.Score)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Scan{}, ErrScanNotFound
 	}

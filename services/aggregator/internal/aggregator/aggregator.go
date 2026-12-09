@@ -63,7 +63,7 @@ func scanNotifier(store *db.Store, logger *slog.Logger, publish publishProgress,
 			scan, err := store.GetScanSummary(ctx, id)
 			if err != nil {
 				logger.WarnContext(ctx, "read scan for cache failed", "scan_id", id, "err", err)
-			} else if err := cache.Complete(ctx, scancache.KeyForURL(scan.URL), id, event.Status); err != nil {
+			} else if err := cache.Complete(ctx, scancache.KeyForURL(scan.URL), id, scan.CacheEligible); err != nil {
 				logger.WarnContext(ctx, "update completed scan cache failed", "scan_id", id)
 			}
 		}

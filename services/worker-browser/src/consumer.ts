@@ -24,7 +24,7 @@ export async function processRecord(value: Buffer | null, delivery: Delivery, sc
   }
 
   const started = performance.now();
-  const deadline = Math.min(Date.parse(task.deadline), Date.now() + 25_000);
+  const deadline = Math.min(Date.parse(task.deadline), Date.now() + 45_000);
   let results: Result[] | undefined;
   let published = 0;
   const retryDelays = [100, 400, 1600];

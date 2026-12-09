@@ -6,14 +6,24 @@ export const SCORED_CHECK_NAMES = {
   perf: "Performance",
 } as const;
 
-export function ScoreSummary({ score, checks }: { score: ScanScore | null; checks: CheckResult[] }) {
+type ScoredCheck = keyof typeof SCORED_CHECK_NAMES;
+const SCORED_CHECKS = Object.keys(SCORED_CHECK_NAMES) as ScoredCheck[];
+
+export function ScoreSummary({ score, checks, expectedChecks }: {
+  score: ScanScore | null;
+  checks: CheckResult[];
+  expectedChecks?: string[];
+}) {
   const grade = score?.grade;
   const overall = score?.overall;
+  const scoredChecks = SCORED_CHECKS.filter((check) => expectedChecks?.includes(check)
+    ?? (check !== "perf" || score?.checks.perf != null));
+  const scoreCount = scoredChecks.filter((check) => score?.checks[check] != null).length;
   let explanation = "";
 
   if (score && grade) {
     const reasons: string[] = [];
-    for (const key of ["headers", "dns_tls", "perf"] as const) {
+    for (const key of SCORED_CHECKS) {
       if ((score.version >= 2 || key === "perf") && score.checks[key] == null) continue;
       const check = checks.find((check) => check.check === key);
       if (check?.blocked_by_bot_protection) continue;
@@ -42,6 +52,9 @@ export function ScoreSummary({ score, checks }: { score: ScanScore | null; check
           <p className="font-mono text-6xl leading-none font-semibold sm:text-7xl">{grade}</p>
           {/* Grades compare the unrounded average with >=, so rounding down never shows a score above the grade's band. */}
           <p className="font-mono text-2xl font-medium tabular-nums">{Math.floor(overall)}/100</p>
+          {scoreCount < scoredChecks.length && (
+            <p className="text-sm text-muted">Based on {scoreCount} of {scoredChecks.length} scored checks</p>
+          )}
         </div>
       ) : (
         <p className="mt-1 font-medium">Not available</p>

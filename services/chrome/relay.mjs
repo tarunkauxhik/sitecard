@@ -25,7 +25,8 @@ const server = createServer({ allowHalfOpen: true }, (socket) => {
   }
 
   active = stop;
-  const deadline = setTimeout(stop, 25_000);
+  socket.setTimeout(25_000, stop);
+  const deadline = setTimeout(stop, 45_000);
   chrome.once('close', () => {
     stop();
     clearTimeout(deadline);

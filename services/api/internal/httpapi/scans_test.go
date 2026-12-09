@@ -51,10 +51,11 @@ func TestBrowserScanAdmission(t *testing.T) {
 		reserve     func(context.Context) func(context.Context) error
 		wantChecks  []string
 		wantSkipped bool
+		wantBudget  time.Duration
 	}{
-		{"off", nil, []string{"headers", "dns_tls", "tech"}, false},
-		{"on", func(context.Context) func(context.Context) error { return func(context.Context) error { return nil } }, []string{"headers", "dns_tls", "tech", "perf", "screenshot"}, false},
-		{"at cap", func(context.Context) func(context.Context) error { return nil }, []string{"headers", "dns_tls", "tech"}, true},
+		{"off", nil, []string{"headers", "dns_tls", "tech"}, false, 30 * time.Second},
+		{"on", func(context.Context) func(context.Context) error { return func(context.Context) error { return nil } }, []string{"headers", "dns_tls", "tech", "perf", "screenshot"}, false, 50 * time.Second},
+		{"at cap", func(context.Context) func(context.Context) error { return nil }, []string{"headers", "dns_tls", "tech"}, true, 30 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var saved db.Scan
@@ -75,6 +76,9 @@ func TestBrowserScanAdmission(t *testing.T) {
 			if rec.Code != http.StatusAccepted || !slices.Equal(saved.ExpectedChecks, tc.wantChecks) || saved.BrowserSkipped != tc.wantSkipped {
 				t.Fatalf("POST = %d %s, scan = %+v", rec.Code, rec.Body, saved)
 			}
+			if got := saved.DeadlineAt.Sub(saved.RequestedAt); got != tc.wantBudget {
+				t.Fatalf("scan budget = %s, want %s", got, tc.wantBudget)
+			}
 			for _, response := range []string{rec.Body.String(), string(mustScanJSON(t, saved))} {
 				var body struct {
 					BrowserSkipped bool `json:"browser_skipped"`
@@ -85,10 +89,14 @@ func TestBrowserScanAdmission(t *testing.T) {
 			}
 			// GET and the SSE stream share scanJSON, so this covers both.
 			var got struct {
-				ExpectedChecks []string `json:"expected_checks"`
+				ExpectedChecks []string  `json:"expected_checks"`
+				DeadlineAt     time.Time `json:"deadline_at"`
 			}
 			if err := json.Unmarshal(mustScanJSON(t, saved), &got); err != nil || !slices.Equal(got.ExpectedChecks, tc.wantChecks) {
 				t.Fatalf("GET expected_checks = %v, want %v, err = %v", got.ExpectedChecks, tc.wantChecks, err)
+			}
+			if !got.DeadlineAt.Equal(saved.DeadlineAt) {
+				t.Fatalf("GET deadline_at = %s, want %s", got.DeadlineAt, saved.DeadlineAt)
 			}
 		})
 	}

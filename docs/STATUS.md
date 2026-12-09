@@ -321,3 +321,24 @@ Verification (2026-12-09), `fix/ai-fewer-fixes`. `task lint`, including reporter
 and `task test` with local Postgres, Kafka and Redis passed. All 77 reporter tests ran. The mock
 eval passed 25 of 25 fixtures with 96% model coverage and 100% total coverage. The largest
 fixture used five model fixes and three template fills. Rerun the real eval with `--check`.
+
+Verification (2026-12-09), `fix/live-issues`. Live and cached reports pick up recommendations
+after scan completion through SSE or uncached GETs. The regression tests release AI 12 s after
+completion and cover both a dropped and a silent stream. The API serves pending reports with
+`no-store` for 30 s. Redis and Postgres reuse scans only when every expected check succeeded or
+encountered bot protection. Incomplete grades show the number of contributing scores, running
+checks show scores as they become known, and the production CSP excludes the local API origin.
+`task test` with disposable local Postgres and local Kafka and Redis, `task lint`, the web production
+build and CSP check, the browser worker tests, `deploy/deploy_test.sh`, and
+`deploy/browser_isolation_test.sh` passed.
+
+Local Docker Desktop AMD64 timings use the existing egress proxy and one attempt per site per
+configuration. The baseline used the performance category, a 25 s worker limit and 1 Chrome CPU.
+The updated worker used six audits, a 45 s worker limit and 1.5 Chrome CPUs. Chrome used 1.2 GB
+in both runs. Times cover the browser worker from launch to outcome.
+
+| Site | Before | After |
+| --- | --- | --- |
+| vercel.com | 25.0 s, timed out | 26.7 s, performance and screenshot OK |
+| github.com | 25.0 s, timed out | 42.9 s, performance and screenshot OK |
+| example.net | 8.0 s, performance and screenshot OK | 6.5 s, performance and screenshot OK |
