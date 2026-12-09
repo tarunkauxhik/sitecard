@@ -1,9 +1,31 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fallbackReport } from '../src/report.ts';
 import type { Finding } from '../src/report.ts';
 
-export async function startMockEndpoint() {
+export interface MockRequest {
+  findings: Finding[];
+  jsonMode: boolean;
+}
+
+export interface MockReply {
+  status?: number;
+  headers?: Record<string, string>;
+  // A raw response body, used for errors and malformed envelopes.
+  body?: string;
+  // The assistant message content inside a well-formed envelope.
+  content?: string;
+  finishReason?: string;
+  delayMs?: number;
+  drop?: boolean;
+}
+
+export type MockHandler = (request: MockRequest) => MockReply | Promise<MockReply>;
+
+const answer: MockHandler = ({ findings }) => ({ content: JSON.stringify(fallbackReport(findings)) });
+
+export async function startMockEndpoint(handler: MockHandler = answer) {
   const server = createServer(async (request, response) => {
     try {
       if (request.method !== 'POST' || request.url !== '/v1/chat/completions' || request.headers.authorization) {
@@ -14,14 +36,20 @@ export async function startMockEndpoint() {
       for await (const chunk of request) chunks.push(chunk);
       const input = JSON.parse(Buffer.concat(chunks).toString());
       const content: string = input.messages.find((message: { role: string }) => message.role === 'user').content;
-      const findings: Finding[] = JSON.parse(content.split('\n')[1]);
-      const report = fallbackReport(findings);
-      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-        choices: [{ message: { content: JSON.stringify(report) } }],
+      const reply = await handler({ findings: JSON.parse(content.split('\n')[1]), jsonMode: !!input.response_format });
+      if (reply.delayMs) await sleep(reply.delayMs);
+      if (reply.drop) {
+        request.socket.destroy();
+        return;
+      }
+      const status = reply.status ?? 200;
+      const body = reply.body ?? (status === 200 ? JSON.stringify({
+        choices: [{ message: { content: reply.content ?? '' }, finish_reason: reply.finishReason ?? 'stop' }],
         usage: { prompt_tokens: 100, completion_tokens: 50 },
-      }));
+      }) : '');
+      response.writeHead(status, { 'content-type': 'application/json', ...reply.headers }).end(body);
     } catch {
-      response.writeHead(400).end();
+      if (!response.headersSent && !response.destroyed) response.writeHead(400).end();
     }
   });
   await new Promise<void>((resolve, reject) => {
@@ -30,5 +58,11 @@ export async function startMockEndpoint() {
   });
   const { address, port } = server.address() as AddressInfo;
   const baseURL = 'http://' + address + ':' + port + '/v1';
-  return { baseURL, close: () => server.close() };
+  return {
+    baseURL,
+    close: () => {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
 }

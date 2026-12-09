@@ -17,7 +17,7 @@ const completion = { version: 1 as const, scan_id: '0542dee4-6893-46e3-858f-ce12
   status: 'done' as const, completed_at: '2026-12-09T00:00:00Z' };
 
 function client(fetcher: typeof fetch, key = '') {
-  return new ChatClient({ baseURL: 'https://llm.example.com/v1', model: 'your-model', apiKey: key }, fetcher);
+  return new ChatClient({ baseURL: 'https://llm.example.com/v1', model: 'your-model', apiKey: key }, fetcher, { backoff: () => 0 });
 }
 
 const enabledEnv = { LLM_ENABLED: 'true', LLM_BASE_URL: 'https://llm.example.com/v1', LLM_MODEL: 'your-model',
@@ -131,17 +131,18 @@ test('opens after five consecutive failures for 60 seconds and closes after a su
     chat: client(async () => { calls++; return shouldFail ? Response.json({}, { status: 500 }) : response(); }),
     now: () => now,
   });
+  // Each failed call is retried once, so every report spends two requests.
   for (let i = 0; i < 5; i++) assert.equal((await generate(findings)).source, 'fallback');
   now += 59_999;
   assert.equal((await generate(findings)).source, 'fallback');
-  assert.equal(calls, 5);
+  assert.equal(calls, 10);
   shouldFail = false;
   now++;
   assert.equal((await generate(findings)).source, 'llm');
   shouldFail = true;
   assert.equal((await generate(findings)).source, 'fallback');
   assert.equal((await generate(findings)).source, 'fallback');
-  assert.equal(calls, 8);
+  assert.equal(calls, 15);
 });
 
 test('falling back at the cap does not open the endpoint circuit breaker', async () => {
