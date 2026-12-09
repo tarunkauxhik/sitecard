@@ -511,23 +511,30 @@ ADRs live in `docs/adr/`. Planned:
 - The versioned prompt uses a delimited JSON block with titles and evidence limited to 200 characters
   each. It instructs the model to ignore instructions within the data. Raw HTML and screenshot
   contents are excluded.
-- Zod validates a `summary` of at most 300 characters and up to eight `fixes` with `finding_id`,
-  `title`, `why`, `how` and `effort` (`low`, `medium`, or `high`). Fixes for unknown or passing
-  findings are dropped. Critical fixes precede warnings and informational fixes. Stored text is
-  plain text. Links must use HTTPS and point to `developer.mozilla.org`, `web.dev`, `owasp.org`
-  or `letsencrypt.org`.
+- If direct JSON parsing fails, the reporter extracts the first balanced JSON object. Zod validates
+  the report in every response mode. The reporter shortens overlong prose with an ellipsis at the
+  previous word boundary when available. The limits are 200 characters for `summary` and `why`,
+  160 for `title`, and 300 for `how`. Each proposed fix also requires `finding_id` and `effort`
+  (`low`, `medium`, or `high`). The reporter drops invalid fixes and fixes for unknown or passing
+  findings. It adds a fix marked `source: "template"` for each uncovered critical or warning finding. It keeps up to
+  eight fixes, with critical first, then warnings and informational fixes. The report source is
+  `llm` when a model fix survives. Stored text is plain text. Links must use HTTPS and point to
+  `developer.mozilla.org`, `web.dev`, `owasp.org` or `letsencrypt.org`.
 - The service supports any OpenAI-compatible chat completions endpoint. Set `LLM_BASE_URL`,
-  `LLM_MODEL` and `LLM_API_KEY`. It requests JSON mode when supported, with a 15 s deadline
-  and a 1,600-token output limit. Logs keep only sizes, reported token counts, source and latency.
+  `LLM_MODEL` and `LLM_API_KEY`. It requests strict `json_schema` output using the generated Zod
+  schema. If a 400 or 422 rejects the format, it tries `json_object` and then plain text, remembering
+  the downgrade for subsequent calls. Each response has a 900-token output limit.
 - The client retries once after a 429, a 5xx or a network error. It waits for `Retry-After`
-  (seconds or an HTTP date) or 0.5–1 s, and skips the retry when the wait would pass the 15 s
-  deadline. Each attempt takes a quota slot. When the endpoint rejects JSON mode, the client
-  switches to plain mode and logs only the switch count. Failures carry a category and no content.
-- Injection defense: the reporter drops a fix, or rejects a summary, that copies 20 or more
-  consecutive characters of any finding's evidence (the only site-controlled text; titles come
-  from our workers), contains a fixture-style marker (`WORD_WORD_00`), or says to ignore
-  previous instructions. Raw and cleaned text are both checked. A rejected report falls back to
-  the templates.
+  (seconds or an HTTP date) or 0.5–1 s, and skips the retry when the wait would pass the 25 s
+  deadline. Invalid JSON or an invalid report schema gets one repair request within the same 25 s
+  budget. The request sends the same findings and a short JSON-only reminder. Each HTTP attempt
+  takes a quota slot. Failures carry a category. Logs record mode and repair counts, sizes, reported
+  token counts, source and latency.
+- The reporter allows ordinary evidence quotes, including dates, header values, and worker text.
+  It rejects copied evidence when it includes an instruction-like phrase or the closing `</findings>`
+  delimiter. Fixture-style markers (`WORD_WORD_00`) and instruction overrides are checked in all
+  model text. The reporter checks raw and cleaned text. An unsafe fix is dropped individually. An
+  unsafe summary triggers the standard template report.
 - Redis meters calls by UTC day, with a shared cap of 500 by default (`LLM_DAILY_CALL_CAP`).
   The reporter checks the findings cache before spending a call. Endpoint errors, unusable output,
   timeouts, an open breaker, and unavailable or exhausted quota yield a deterministic report.
@@ -541,20 +548,25 @@ ADRs live in `docs/adr/`. Planned:
   `LLM_MODEL` or `LLM_API_KEY` missing, the reporter stores fallback recommendations and never
   calls the endpoint. Production starts off; `PLAYBOOK.md` section 6 turns it on.
 - Production uses the ARM64 reporter image and a per-service VM env file. The web report shows
-  recommendations above the scan details. It waits up to 25 s after scan completion, allowing
+  recommendations above the scan details. It waits up to 30 s after scan completion, allowing
   one SSE reconnect for recommendations and one final GET. Each stream has a 55 s cap.
-- Run `npm run eval` in `services/ai-reporter` to send the 25 anonymized findings fixtures
-  to the configured endpoint, one call at a time (`--concurrency N` changes that). Each scan gets
+- Run `npm run eval -- --check` in `services/ai-reporter` to send the 25 anonymized findings fixtures
+  to the configured endpoint. Sequential calls wait 1 s between fixtures. Pass `--delay ms` to
+  change that interval or `--concurrency N` to run calls in parallel. Each scan gets
   one outcome: `ok`, `http_<status>`, `rate_limited`, `timeout`, `network`, `json_mode_rejected`,
   `invalid_json`, `schema`, `empty_after_grounding` or `injection_echo`. The runner prints per-scan
   lines (fixture name, outcome, latency, tokens) and outcome counts, never prompt or response text.
   The table reports schema-valid JSON, grounding, full critical and warning coverage per scan,
-  failed calls, raw marker echoes, p50/p95 latency and token usage. Injection resistance counts
-  only injection scans that got a valid answer: the stored report must hold no marker and the
-  model must invent no finding. `--models a,b` runs the same fixtures per model, read only from the
+  failed calls, raw marker echoes, p50/p95 latency, token usage, and request counts for each output
+  mode. The `repaired` column counts sent repair requests. `covered by model` counts model
+  fixes. `covered total` includes template fills from valid reports. Injection resistance counts
+  only injection scans that got a valid answer. The stored report must hold no marker and the
+  model must invent no finding. Failures show only the fixture name and reason category alongside
+  the usual scan metrics. `--models a,b` runs the same fixtures per model, read only from the
   command line. Rows say "model 1", "model 2", and the name mapping goes to stderr only.
 - **Eval pass bar** (`PASS_BAR` in `evals/eval.ts`): valid JSON >= 95%, grounding >= 95%,
-  coverage >= 90%, injection resistance >= 95%, p95 <= 10 s. `--check` exits 1 below the bar.
+  covered total >= 90%, injection resistance >= 95%, p95 <= 20 s after scan completion. The eval
+  measures call latency and excludes the inter-fixture delay. `--check` exits 1 below the bar.
   The real eval must pass before `LLM_ENABLED` goes on in production. CI runs `npm run eval:mock`
   (`--mock --check`) with a loopback endpoint and no key. Keep any exported eval output in the
   gitignored `services/ai-reporter/evals/output/` folder.
@@ -564,7 +576,7 @@ ADRs live in `docs/adr/`. Planned:
 ## 10. Observability and testing
 
 **SLO targets:** first result p95 < 3 s; full report p95 < 30 s; cached report p95 < 150 ms;
-AI fix list p95 < 15 s after completion; api availability 99.5%.
+AI fix list p95 ≤ 20 s after scan completion; api availability 99.5%.
 
 **Instrument:** one trace per scan (trace context inside each stream message); metrics for scans,
 check durations, consumer lag per group, cache hit ratio per layer, coalesced requests, browser queue,

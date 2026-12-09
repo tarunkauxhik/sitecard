@@ -142,7 +142,7 @@ describe("watchScan", () => {
     latest().emit("snapshot", complete);
     latest().emit("error");
     fetchScan.mockResolvedValueOnce(Response.json({ ...complete, ai }));
-    await vi.advanceTimersByTimeAsync(24_000);
+    await vi.advanceTimersByTimeAsync(29_000);
     expect(FakeEventSource.instances).toHaveLength(2);
     expect(fetchScan).toHaveBeenCalledOnce();
     expect(update).toHaveBeenLastCalledWith({ ...complete, ai });
@@ -153,7 +153,7 @@ describe("watchScan", () => {
 
   it("waits for AI on a recent cached report", async () => {
     const update = vi.fn();
-    const complete = pending(Date.now() - 24_000);
+    const complete = pending(Date.now() - 29_000);
     const stop = watchScan("test", update, vi.fn(), vi.fn(), complete);
     expect(update).toHaveBeenCalledWith(complete);
     expect(FakeEventSource.instances).toHaveLength(1);

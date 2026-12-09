@@ -59,7 +59,7 @@ export function aiPendingUntil(scan: Scan): number | undefined {
   if (scan.ai !== null || !scan.completed_at || !FINAL_STATUSES.has(scan.status)) return;
   const completedAt = Date.parse(scan.completed_at);
   const now = Date.now();
-  const deadline = completedAt + 25_000;
+  const deadline = completedAt + 30_000;
   return completedAt <= now && now < deadline ? deadline : undefined;
 }
 
