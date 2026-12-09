@@ -1,0 +1,27 @@
+{
+  "name": "sitecard-ai-reporter",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "24.x" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env.local src/main.ts",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test",
+    "eval": "node --env-file-if-exists=.env.local evals/run.ts",
+    "eval:mock": "node evals/run.ts --mock"
+  },
+  "dependencies": {
+    "@confluentinc/kafka-javascript": "1.11.1",
+    "pg": "^8.16.3",
+    "redis": "^5.8.2",
+    "zod": "^4.1.13"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/pg": "^8.15.6",
+    "@typescript-eslint/parser": "8.74.0",
+    "eslint": "10.16.0",
+    "typescript": "5.9.3"
+  }
+}

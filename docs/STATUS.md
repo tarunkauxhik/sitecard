@@ -130,6 +130,11 @@ Done:
   and still uses an available DNS/TLS score. Cached and coalesced submissions spend no browser
   quota. The API refunds slots reserved for inserts that fail or lose a race.
 
+- Step 4 task 1 adds the local AI reporter on `feat/ai-reporter`. Migration 00006 adds AI fields
+  to reports. The reporter consumes `scan.completed`, validates and ranks fixes, and stores a
+  deterministic fallback when generation is unavailable. GET and SSE include the `ai` section
+  when ready. The `ai` Compose profile uses the reporter's gitignored `.env.local`.
+
 Next:
 
 1. Run stage A of the browser rollout from `PLAYBOOK.md` section 6 on the VM, then stage B, and
@@ -224,3 +229,8 @@ build passed. The Go tests ran with isolated Postgres and local Redis and Kafka.
 Redis coalescing, 50 concurrent submissions produced one scan, one browser slot spent, and one
 task per worker. Headless Chrome with Lighthouse flagged a Cloudflare fixture and left a plain
 403 unflagged.
+
+Verification (2026-12-09), `feat/ai-reporter`. `task test`, `task lint`, the TypeScript checks,
+and the 25-fixture mock eval passed with local Postgres, Kafka and Redis. Completed scans returned
+matching AI sections from GET and SSE using fallback and the keyless mock endpoint. A successful
+live model response still needs verification with valid local credentials.

@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+!/services/ai-reporter/.env.local.example
+/services/ai-reporter/evals/output/
 
 # Go
 *.exe

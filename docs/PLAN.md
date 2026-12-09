@@ -212,7 +212,9 @@ sequenceDiagram
   G->>O: save scan.completed in outbox (all checks or deadline)
   O->>K: publish scan.completed
   K->>AI: consume, call LLM, validate
-  A-->>B: SSE report.ready
+  AI->>P: save AI report
+  AI->>R: publish report.ready
+  A-->>B: SSE update with ai
 ```
 
 Key rules:
@@ -237,9 +239,10 @@ Key rules:
   performance. Results flagged for bot protection are excluded. DNS/TLS runs independently and
   stays eligible. If no scored check is available, the report has no grade. The existing grade
   thresholds and critical-finding cap apply. Stored reports keep their original score and version.
-- **Live progress:** the aggregator sends best-effort Redis notifications after commits. The SSE
-  route subscribes before reading its snapshot, sends fresh Postgres state on notifications, and
-  checks Postgres every 5 s. It closes after sending the terminal state or at 55 s.
+- **Live progress:** the aggregator and AI reporter send best-effort Redis notifications after commits.
+  The SSE route subscribes before reading its snapshot, sends fresh Postgres state on notifications,
+  and checks Postgres every 5 s. It can wait up to 25 s after scan completion for the AI report.
+  Each stream still has a 55 s cap.
 - **Coalescing:** Redis reserves an in-flight key with `SET … NX EX 60`. The API confirms the
   referenced row in Postgres and retries a missing row for up to 500 ms while the creator commits.
   Postgres enforces one queued or running scan per URL hash, including during Redis outages.
@@ -320,7 +323,7 @@ recent report exists. It can still join an active scan.
 | `sites` | id, domain (unique), sector, first_seen |
 | `scans` | id, site_id, url, url_hash, status, trigger (user/api/bulk), requested_at, completed_at, deadline_at, expected_checks, browser_skipped |
 | `findings` | scan_id (FK to scans) + check (unique), status, payload JSONB (findings and error), duration_ms, received_at |
-| `reports` | scan_id, scores JSONB, ai_report JSONB, model, prompt_version, findings_hash, score_version |
+| `reports` | scan_id, scores JSONB, score_version, ai_report JSONB, ai_source, model, prompt_version, ai_created_at |
 | `outbox` | id, topic, key, payload, created_at, published_at |
 | `api_keys` | id, user_id, hashed_key, created_at, revoked_at |
 
@@ -342,7 +345,7 @@ events. Their IDs and findings remain available.
 | Postgres report cache | latest done or partial scan for the normalized URL | completion less than 24 h ago | fallback on an empty, invalid, or unavailable Redis entry |
 | Redis in-flight key | `inflight:url:<sha256(url)>` → scan ID | 60 s, or release on completion or a failed create | find an active scan quickly |
 | Redis fresh quota | `fresh:url:<sha256(url)>` | 10 min from the first allowed fresh request | limit repeat scans |
-| AI report cache | fix list by findings hash | until prompt version changes | same findings → no new LLM call |
+| AI report cache | SHA-256 of prompt version, model and sorted findings → validated report | 7 days | reuse an answer for identical findings |
 
 When the fresh quota is spent or Redis is unavailable, the API uses the regular cache and
 coalescing flow and returns `fresh_denied: true`. A cache hit returns the existing ID with HTTP 200
@@ -350,7 +353,8 @@ and `cached: true` without creating a scan. Failed scans are ineligible. The agg
 the in-flight key after any terminal status, and the API releases its claim if creation fails.
 Both use an atomic compare-and-delete so an older request cannot remove a newer claim.
 GET responses for finished scans use `Cache-Control: public, max-age=60`. Queued and running
-responses use `Cache-Control: no-store`. The web report shows the cached completion age and offers
+scans and recently completed scans awaiting the AI report use `Cache-Control: no-store`.
+The web report shows the cached completion age and offers
 “Scan again”. Coalesced submissions open the usual live report.
 
 We skipped the Bloom filter. On local Windows with Docker Postgres and Redis,
@@ -392,7 +396,8 @@ would add rebuilds and synchronization with completed scans.
   and headers plus an error header. The worker commits only after Kafka acknowledges both results or
   the DLQ record. It skips already acknowledged results on in-process retries. Kafka can redeliver
   work after a crash, and the existing `(scan_id, check)` rule deduplicates those results downstream.
-- Circuit breaker on LLM: rule-based fixes for 5 min after repeated failures.
+- The AI reporter falls back to deterministic fixes after an endpoint failure. Five consecutive
+  failures open the breaker for 60 s, after which it allows another request.
 - Graceful shutdown: finish task, ack, exit.
 - The API stops the relay from starting new batches at shutdown and gives the active batch up to
   10 s to finish. If the process exits before the batch commits, its rows remain pending.
@@ -498,14 +503,36 @@ ADRs live in `docs/adr/`. Planned:
 
 ## 9. AI reporter
 
-- **Input:** structured findings only (`{id, severity, value, evidence summary}`), plus detected server/platform.
-- **Output (validated with Zod):** `summary` (≤ 2 sentences), `fixes[]` (`finding_ids`, `title`,
-  `why_it_matters`, `impact`, `effort`, `how_to_fix[]`, `snippet {platform, code}`), `not_checked[]`.
-- **Guardrails:** schema validation (1 retry → rule-based fallback); every `finding_id` must exist;
-  numbers in text must exist in input; every critical finding must be covered; max 6 fixes; 15 s timeout;
-  circuit breaker; cache by findings hash; daily token budget; store model + prompt version.
-- **Evals:** badsite fixtures with labelled expected findings. Metrics: critical coverage (100%),
-  invented claims (0), schema pass rate, cost per report. Run in CI when prompt/model changes.
+- The local Node 24 service consumes `scan.completed` in the `ai-reporter` group. It reads
+  structured Postgres findings after the scan report exists. It uses the browser worker's retry
+  and dead-letter behavior and commits after storage or a DLQ acknowledgment.
+- The service uses `pg` for parameterized Postgres queries and `redis` for the shared quota, cache
+  and progress notifications. It reuses the browser worker's Kafka client and Node test runner.
+- The versioned prompt uses a delimited JSON block with titles and evidence limited to 200 characters
+  each. It instructs the model to ignore instructions within the data. Raw HTML and screenshot
+  contents are excluded.
+- Zod validates a `summary` of at most 300 characters and up to eight `fixes` with `finding_id`,
+  `title`, `why`, `how` and `effort` (`low`, `medium`, or `high`). Fixes for unknown or passing
+  findings are dropped. Critical fixes precede warnings and informational fixes. Stored text is
+  plain text. Links must use HTTPS and point to `developer.mozilla.org`, `web.dev`, `owasp.org`
+  or `letsencrypt.org`.
+- The service supports any OpenAI-compatible chat completions endpoint. Set `LLM_BASE_URL`,
+  `LLM_MODEL` and `LLM_API_KEY`. It requests JSON mode when supported, with a 15 s deadline
+  and a 1,600-token output limit. Logs keep only sizes, reported token counts, source and latency.
+- Redis meters calls by UTC day, with a shared cap of 500 by default (`LLM_DAILY_CALL_CAP`).
+  The reporter checks the findings cache before spending a call. Endpoint errors, unusable output,
+  timeouts, an open breaker, and unavailable or exhausted quota yield a deterministic report.
+- The first successful write sets the AI report, source (`llm`, `fallback` or `cache`), model if
+  used, prompt version and creation time. The reporter publishes `report.ready` on `scan:{id}`.
+  GET and SSE expose `ai` with the summary, fixes and source, or `null` while pending.
+- Set local credentials in the gitignored `services/ai-reporter/.env.local` using
+  `services/ai-reporter/.env.local.example` as a guide. Run `task migrate`, then
+  `task ai-reporter` to start the Compose `ai` profile.
+- Run `npm run eval` in `services/ai-reporter` to send the 25 anonymized findings fixtures
+  to the configured endpoint. The table reports schema-valid JSON, grounding, full critical and
+  warning coverage per scan, resistance on labeled injection cases, p50/p95 latency and reported
+  token usage. CI uses `npm run eval:mock` with a loopback endpoint and no key. Keep any exported
+  eval output in the gitignored `services/ai-reporter/evals/output/` folder.
 
 ---
 

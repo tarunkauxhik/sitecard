@@ -34,6 +34,20 @@ type ScanStore interface {
 	FindCachedScan(context.Context, string) (db.Scan, error)
 }
 
+type aiReportReader interface {
+	GetAI(context.Context, string) (json.RawMessage, error)
+}
+
+type scanWithAI struct {
+	db.Scan
+	AI json.RawMessage
+}
+
+func (scan scanWithAI) aiPending() bool {
+	const aiWait = 25 * time.Second
+	return scan.AI == nil && scan.CompletedAt != nil && time.Since(*scan.CompletedAt) < aiWait
+}
+
 type scanHandler struct {
 	store          ScanStore
 	guard          *netguard.Guard
@@ -242,7 +256,7 @@ func writeSubmission(w http.ResponseWriter, code int, scan db.Scan, result scanS
 
 func (h scanHandler) get(w http.ResponseWriter, r *http.Request) {
 	if scan, ok := h.lookupScan(w, r); ok {
-		if scan.Status == "queued" || scan.Status == "running" {
+		if !terminalStatus(scan.Status) || scan.aiPending() {
 			w.Header().Set("Cache-Control", "no-store")
 		} else {
 			w.Header().Set("Cache-Control", "public, max-age=60")
@@ -251,24 +265,38 @@ func (h scanHandler) get(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h scanHandler) lookupScan(w http.ResponseWriter, r *http.Request) (db.Scan, bool) {
+func (h scanHandler) readScan(ctx context.Context, id string) (scanWithAI, error) {
+	scan, err := h.store.GetScan(ctx, id)
+	result := scanWithAI{Scan: scan}
+	if reader, ok := h.store.(aiReportReader); ok && err == nil && terminalStatus(scan.Status) {
+		report, aiErr := reader.GetAI(ctx, id)
+		if aiErr == nil {
+			result.AI = report
+		} else {
+			h.logger.WarnContext(ctx, "read AI report failed", "scan_id", id)
+		}
+	}
+	return result, err
+}
+
+func (h scanHandler) lookupScan(w http.ResponseWriter, r *http.Request) (scanWithAI, bool) {
 	if h.store == nil {
 		writeScanError(w, http.StatusServiceUnavailable, "not_configured", "Scan storage is not configured.")
-		return db.Scan{}, false
+		return scanWithAI{}, false
 	}
 	id := r.PathValue("id")
 	if !scanIDPattern.MatchString(id) {
 		writeScanError(w, http.StatusBadRequest, "invalid_scan_id", "The scan ID must be a UUID.")
-		return db.Scan{}, false
+		return scanWithAI{}, false
 	}
-	scan, err := h.store.GetScan(r.Context(), id)
+	scan, err := h.readScan(r.Context(), id)
 	if errors.Is(err, db.ErrScanNotFound) {
 		writeScanError(w, http.StatusNotFound, "not_found", "The scan was not found.")
-		return db.Scan{}, false
+		return scanWithAI{}, false
 	}
 	if err != nil {
 		h.unavailable(w, "get scan", id, err)
-		return db.Scan{}, false
+		return scanWithAI{}, false
 	}
 	return scan, true
 }
@@ -282,10 +310,11 @@ type scanResponse struct {
 	ExpectedChecks []string         `json:"expected_checks"`
 	Checks         []db.CheckResult `json:"checks"`
 	Score          *db.Score        `json:"score"`
+	AI             json.RawMessage  `json:"ai"`
 	BrowserSkipped bool             `json:"browser_skipped,omitempty"`
 }
 
-func scanJSON(scan db.Scan) scanResponse {
+func scanJSON(scan scanWithAI) scanResponse {
 	if scan.CompletedAt != nil {
 		completed := scan.CompletedAt.UTC()
 		scan.CompletedAt = &completed
@@ -297,7 +326,7 @@ func scanJSON(scan db.Scan) scanResponse {
 		scan.ExpectedChecks = db.ScanChecks(false)
 	}
 	return scanResponse{scan.ID, scan.URL, scan.Status, scan.RequestedAt.UTC(), scan.CompletedAt,
-		scan.ExpectedChecks, scan.Checks, scan.Score, scan.BrowserSkipped}
+		scan.ExpectedChecks, scan.Checks, scan.Score, scan.AI, scan.BrowserSkipped}
 }
 
 func newScanID() string {

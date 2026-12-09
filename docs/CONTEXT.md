@@ -29,7 +29,7 @@ Read once at the start; keep it up to date when environments or big decisions ch
 | Vercel | Frontend production | Next.js app, preview deploy per PR (set up in a later step). |
 | Cloudflare | DNS, CDN, protection | Proxies `api.viratkohli.tech` with Full (strict) TLS and an Origin Certificate. |
 | Domain | Public URL | `viratkohli.tech`. The Step 0 API is live at `https://api.viratkohli.tech/healthz` and returns `ok`. |
-| LLM API | AI reporter | Provider/model to be decided. Key lives only on the VM (see Security). |
+| LLM API | AI reporter | Local OpenAI-compatible endpoint settings live in the reporter's gitignored `.env.local`. |
 
 ---
 
@@ -87,8 +87,8 @@ Other projects already run on this VM. Sitecard must never break them.
 
 - **SSRF** is the main risk: users submit URLs and pages run in a real browser. Defence: IP check at
   connect time on every hop, egress proxy for the browser, isolated Docker networks.
-- **Secrets:** LLM key only in `/opt/sitecard/env/ai-reporter.env` (mode 600). Separate low-limit
-  keys for dev (`.env.local`, gitignored) and CI. gitleaks in CI, GitHub push protection, provider spend cap.
+- **Secrets:** The local LLM key lives in `services/ai-reporter/.env.local` (gitignored).
+  CI runs mock evals without a key. Gitleaks and GitHub push protection check committed files.
   Never paste secrets into AI chats.
 - **Abuse:** per-IP / per-key / per-target rate limits, Turnstile on spikes, passive checks only.
 - **Data:** query strings stripped from submitted URLs; aggregate-only publishing of India findings;
@@ -139,6 +139,3 @@ ADRs with full reasoning: `docs/adr/`.
 | `docs/PLAYBOOK.md` | How we work: sessions, daily loop, deploy, VM, incidents |
 | `docs/STATUS.md` | Where we are now and what's next |
 | `docs/adr/` | Decision records |
-
-## Open questions
-- LLM provider and model.
