@@ -104,6 +104,7 @@ Every PR runs `changes`, `secrets` (Gitleaks), and `ci-ok`. The `changes` job us
 | `ai-reporter` | `services/ai-reporter/`, `contracts/`, `.nvmrc` |
 | `egress-proxy` | `services/egress-proxy/`, root Compose, `deploy/` |
 | `browser-isolation` | `services/chrome/`, proxy and browser-worker inputs, root Compose, `deploy/` |
+| `backup` | `deploy/backup/`, `internal/db/migrations/`, `cmd/migrate/`, root Compose |
 
 Both isolation jobs run on x64 and ARM64. Buildx loads each test image once, then the scripts
 run Compose with `--no-build`. They import registry cache from GHCR at `sitecard-<image>:buildcache`
@@ -646,6 +647,113 @@ and container label enforcement using simulated deploy commands.
 **Migration rule:** every migration must work with both the new and previous code (add first, use next
 deploy, remove later), so rollbacks never break.
 
+### Backups
+
+Two systemd timers run as `deploy`, using the scripts in `deploy/backup/`:
+
+- **Nightly at 02:40 IST**, `pg_backup.sh` runs `pg_dump -Fc` on the `sitecard` database and
+  `pg_dumpall --globals-only` for roles, through `docker compose exec` on the last good release.
+  It writes both files and a `.sha256` file to `/opt/sitecard/backups/daily/` with a UTC
+  timestamp. The first backup of each ISO week is also hard-linked into `weekly/`. Each file is
+  then encrypted with age to the backup public key and uploaded with rclone to an S3-compatible
+  bucket. Both places keep 7 daily and 4 weekly sets.
+- **Sunday at 04:00 IST**, `restore_test.sh` checks the newest local set against its checksums and
+  restores it into a throwaway `postgres:16-alpine` container with no network. It checks the
+  tables, that `scans` has rows, and that the goose version matches the live database, then logs
+  the restore time in seconds.
+
+Both scripts share a lock, log to the journal, and exit non-zero on any failure. If ping URLs are
+set, they request the URL on success and `URL/fail` on failure. CI runs the same backup and
+restore against a migrated, seeded Postgres, plus `backup_test.sh` for retention and encryption.
+
+**Why Redis and Kafka are not backed up.** Redis holds only cached reports, rate-limit counters,
+locks, and live-progress pub/sub. All of it expires within minutes or can be rebuilt from Postgres.
+Losing it means some cache misses and reset quotas. Kafka carries scan tasks and results that are
+in flight. Postgres is the source of truth: the outbox relay republishes any row not yet marked
+published, and the aggregator finishes scans that pass their deadline. Restoring an old Kafka log
+would replay stale tasks, so it would do harm, not help.
+
+**VM setup (Tarun, as `ubuntu`)**
+
+1. On the laptop, not the VM, create the backup key pair with `age-keygen -o sitecard-backup.key`.
+   Store the private key file offline, in a password manager plus one offline copy. It never goes
+   on the VM. Note the public key (`age1...`) it prints.
+2. Create a private bucket with an S3-compatible provider. Use an access key scoped to that
+   bucket only.
+3. Install the tools on the VM: `sudo apt-get install -y age rclone`.
+4. Configure the remote as `deploy`, typing the access key directly into the prompts:
+   `sudo -u deploy rclone config`. Create a remote named `offsite` of type `s3`. rclone saves it to
+   `/home/deploy/.config/rclone/rclone.conf` with mode `0600`. Check it with
+   `sudo -u deploy rclone lsd offsite:`.
+5. Create the env file from `deploy/backup/backup.env.example`:
+   ```bash
+   sudo -u deploy install -m 0600 /dev/null /opt/sitecard/env/backup.env
+   sudo -u deploy nano /opt/sitecard/env/backup.env
+   ```
+   Set `AGE_RECIPIENT` to the public key and `BACKUP_REMOTE` to `offsite:<bucket>/sitecard`.
+   For pings, create two checks with a healthchecks-style service: backup with a 1-day period and
+   1-hour grace, restore test with a 7-day period and 2-hour grace. Paste the URLs. Leave them
+   empty to skip.
+6. Copy `deploy/backup/` to `~/sitecard-backup/` on the VM with `scp`, then install it:
+   ```bash
+   cd ~/sitecard-backup
+   sudo install -d -o deploy -g deploy -m 0750 /opt/sitecard/backup
+   sudo install -d -o deploy -g deploy -m 0700 /opt/sitecard/backups
+   sudo install -o deploy -g deploy -m 0755 pg_backup.sh restore_test.sh /opt/sitecard/backup/
+   sudo install -o deploy -g deploy -m 0644 lib.sh /opt/sitecard/backup/
+   sudo install -m 0644 sitecard-backup.service sitecard-backup.timer \
+     sitecard-restore-test.service sitecard-restore-test.timer /etc/systemd/system/
+   sudo systemctl daemon-reload
+   ```
+   Repeat this step after every change to `deploy/backup/`.
+7. Run both once by hand and read the logs:
+   ```bash
+   sudo systemctl start sitecard-backup.service
+   journalctl -u sitecard-backup -n 30 --no-pager
+   sudo -u deploy rclone ls offsite:<bucket>/sitecard
+   sudo systemctl start sitecard-restore-test.service
+   journalctl -u sitecard-restore-test -n 30 --no-pager
+   ```
+   The remote should list only `.age` files. The restore log ends with `restore test passed`.
+8. Enable the timers: `sudo systemctl enable --now sitecard-backup.timer sitecard-restore-test.timer`,
+   then check `systemctl list-timers 'sitecard-*'`.
+
+If a deploy adds a migration after the nightly backup, the restore test fails until the next
+backup. Run `sudo systemctl start sitecard-backup.service` and test again.
+
+**Restore drill (offsite copy, on the laptop, once a quarter)**
+
+This proves the encrypted offsite copy and the offline key work together. It never touches the VM.
+
+1. Download one set from the bucket, using the provider's console or rclone on the laptop, into
+   `drill\daily\`. That's three `.age` files with the same timestamp.
+2. Decrypt each file: `age -d -i sitecard-backup.key -o <name> <name>.age`. Then delete the `.age`
+   files.
+3. Run the restore test against the folder in Docker. Set `EXPECTED_MIGRATION` to the newest
+   number in `internal/db/migrations`:
+   ```powershell
+   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "${PWD}:/repo" -w /repo `
+     -e BACKUP_DIR=/repo/drill -e EXPECTED_MIGRATION=<n> docker:cli `
+     sh -c 'apk add -q bash coreutils findutils util-linux && bash deploy/backup/restore_test.sh'
+   ```
+   It verifies the checksums, restores, and prints `restore_seconds`. Write that number down; it is
+   the restore time to plan for.
+4. Delete `drill\`. The script also left its lock file and an empty `weekly\` folder there.
+
+**Real recovery (Postgres data lost on the VM)**
+
+1. Stop the app services so nothing writes:
+   `cd /opt/sitecard && sudo -u deploy env IMAGE_SHA=<sha> docker compose -p sitecard --env-file /dev/null -f releases/<sha>.yaml stop api worker-fast aggregator ai-reporter worker-browser`.
+2. Use the newest local set in `/opt/sitecard/backups/daily/`. If the disk is gone, decrypt an
+   offsite set on the laptop as in the drill and copy only the decrypted `.dump` to the VM. The
+   private key stays on the laptop.
+3. With Postgres running and healthy (a fresh volume gets the `sitecard` role from
+   `postgres.env`), restore:
+   `sudo -u deploy env IMAGE_SHA=<sha> docker compose -p sitecard --env-file /dev/null -f releases/<sha>.yaml exec -T postgres pg_restore -U sitecard -d sitecard --clean --if-exists --exit-on-error < <file>.dump`.
+   The globals file is needed only on a cluster without the `sitecard` role.
+4. Run `sudo -u deploy /opt/sitecard/deploy.sh <sha>`. It applies any newer migrations and
+   starts the apps.
+
 ### Secrets
 
 | Secret | Lives in | Never in |
@@ -658,6 +766,9 @@ deploy, remove later), so rollbacks never break.
 | VM public IP (proxy deny file) | `/opt/sitecard/env/egress-deny.txt` | git |
 | Deploy SSH key | GitHub Actions secret | anywhere else |
 | Deploy SSH host and pinned host key | GitHub Actions secrets | workflow files |
+| Backup age private key | offline: password manager plus one offline copy | the VM, git, CI, any cloud storage |
+| Backup bucket access key | `/home/deploy/.config/rclone/rclone.conf` (mode `0600`) | git, env files, logs |
+| Backup ping URLs | `/opt/sitecard/env/backup.env` | git, logs |
 
 Never paste secrets into an AI chat. Never give an AI tool SSH access to the VM.
 
@@ -676,6 +787,10 @@ Never paste secrets into an AI chat. Never give an AI tool SSH access to the VM.
 | Resource use | `docker stats --no-stream` |
 | Browser isolation proof | `bash ~/prod_isolation_check.sh` |
 | Frontend rollback | Vercel → Deployments → previous → Promote |
+| Backup and restore-test timers | `systemctl list-timers 'sitecard-*'` |
+| Backup logs | `journalctl -u sitecard-backup -u sitecard-restore-test -n 50 --no-pager` |
+| Back up now | `sudo systemctl start sitecard-backup.service` |
+| Local backups | `sudo -u deploy ls -l /opt/sitecard/backups/daily /opt/sitecard/backups/weekly` |
 
 ---
 
