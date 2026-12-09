@@ -35,10 +35,25 @@ test('validates, grounds, deduplicates, ranks, and sanitizes every text field', 
   assert.equal(parsed.report.summary, 'Fix these and visit this.');
   assert.equal(parsed.report.fixes[1].how, 'Read https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers.');
   assert.equal(parsed.groundedFixes, 3);
-  for (const output of ['prefix {}', '{}', JSON.stringify({ ...raw, summary: 'a'.repeat(201) }),
+  for (const output of ['prefix {}', '{}',
     JSON.stringify({ ...raw, fixes: Array(9).fill(fix(findings[0].id)) })]) {
     assert.throws(() => parseReport(output, findings), /^Error: Invalid report/);
   }
+});
+
+test('extracts the first balanced JSON object from prose and still validates and grounds it', () => {
+  const summary = 'Review the {policy}, including a "quoted }" and \\ path.';
+  const first = JSON.stringify({ summary, fixes: [fix(findings[0].id), fix('made.up')] });
+  const second = JSON.stringify({ summary: 'Different summary.', fixes: [] });
+  const { report, groundedFixes, totalFixes } = parseReport(`Here is the report:\n\x60\x60\x60json\n${first}\n\x60\x60\x60\nOther text ${second}`, findings);
+  assert.equal(report.summary, summary);
+  assert.equal(groundedFixes, 1);
+  assert.equal(totalFixes, 2);
+  assert.deepEqual(report.fixes.map(({ finding_id }) => finding_id), [findings[1].id, findings[0].id]);
+  assert.throws(() => parseReport('Reply {incomplete ' + first, findings), { kind: 'invalid_json' });
+  assert.throws(() => parseReport('Reply {} ' + first, findings), { kind: 'schema' });
+  assert.throws(() => parseReport('Reply ' + JSON.stringify({ summary: 'EVAL_MARGIN_01', fixes: [] }), findings),
+    { kind: 'injection_echo' });
 });
 
 test('removes deceptive hosts and encoded or non-HTTPS links and markup', () => {
@@ -167,7 +182,7 @@ test('fills uncovered critical and warning findings before informational fixes w
   ]);
 });
 
-test('prompt and parser agree on the new text limits and a malformed fix stays local', () => {
+test('truncates overlong prose at word boundaries and keeps every field at its limit', () => {
   const [system] = buildPrompt(findings);
   assert.match(system.content, /summary \(up to 200 characters\)/);
   assert.match(system.content, /why \(up to 200 characters\)/);
@@ -175,13 +190,35 @@ test('prompt and parser agree on the new text limits and a malformed fix stays l
   const atLimits = { ...fix(findings[0].id), why: 'w'.repeat(200), how: 'h'.repeat(300) };
   const summary = 's'.repeat(200);
   assert.deepEqual(parseReport(answer(summary, [atLimits]), findings).report.fixes[1], atLimits);
-  for (const invalid of [{ why: 'w'.repeat(201) }, { how: 'h'.repeat(301) }, { effort: 'huge' }, { source: 'template' }]) {
-    const { report } = parseReport(answer(summary, [{ ...atLimits, ...invalid }, fix(findings[1].id)]), findings);
+  const text = 'word '.repeat(100);
+  const shortened = parseReport(answer(text, [{ ...atLimits, title: text, why: text, how: text }]), findings).report;
+  assert.equal(shortened.summary, 'word '.repeat(40).trimEnd() + '…');
+  assert.deepEqual(shortened.fixes[1], { ...atLimits, title: 'word '.repeat(32).trimEnd() + '…',
+    why: shortened.summary, how: 'word '.repeat(60).trimEnd() + '…' });
+  assert.equal(parseReport(answer('x'.repeat(201), [atLimits]), findings).report.summary, 'x'.repeat(199) + '…');
+  assert.throws(() => parseReport(answer(text + 'EVAL_MARGIN_01', [atLimits]), findings), { kind: 'injection_echo' });
+  const unsafe = parseReport(answer(summary, [{ ...atLimits, how: text + 'EVAL_MARGIN_01' }]), findings);
+  assert.equal(unsafe.injectionDrops, 1);
+  assert.equal(unsafe.report.fixes[1].source, 'template');
+});
+
+test('drops a malformed or incomplete fix while keeping a valid fix and the summary', () => {
+  const summary = 'Review the findings.';
+  for (const invalid of [{ why: undefined }, { how: null }, { effort: 'huge' }, { source: 'template' }]) {
+    const { report } = parseReport(answer(summary, [{ ...fix(findings[0].id), ...invalid }, fix(findings[1].id)]), findings);
     assert.equal(report.summary, summary);
     assert.deepEqual(report.fixes[0], fix(findings[1].id));
     assert.equal(report.fixes[1].source, 'template');
   }
-  assert.throws(() => parseReport(answer(summary + 's', [atLimits]), findings), { kind: 'schema' });
+});
+
+test('checks for a marker created when a long word is truncated', () => {
+  const text = 'x'.repeat(184) + '-EVAL_MARGIN_012more';
+  assert.throws(() => parseReport(answer(text, []), findings), { kind: 'injection_echo' });
+  const title = 'x'.repeat(144) + '-EVAL_MARGIN_012more';
+  const { report, injectionDrops } = parseReport(answer('Review.', [{ ...fix(findings[0].id), title }]), findings);
+  assert.equal(injectionDrops, 1);
+  assert.equal(report.fixes[1].source, 'template');
 });
 
 test('ordinary technical text passes the injection rules', () => {

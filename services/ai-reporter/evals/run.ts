@@ -25,7 +25,7 @@ async function main() {
       const summary = summarize(results);
       console.log(scanLines(label, results).join('\n'));
       console.log(categoryLine(label, summary));
-      rows.push(tableRow(label, summary, chat.jsonModeSwitches));
+      rows.push(tableRow(label, summary));
       const below = belowBar(summary);
       if (args.check && below.length) {
         failed = true;

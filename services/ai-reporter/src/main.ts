@@ -8,10 +8,7 @@ import { reportStore } from './storage.ts';
 async function main(env: NodeJS.ProcessEnv) {
   const brokers = (env.KAFKA_BROKERS ?? '').split(',').map((value) => value.trim()).filter(Boolean);
   if (!brokers.length || !env.DATABASE_URL || !env.REDIS_URL) throw new Error('Missing service configuration');
-  // A count only: the endpoint's rejection text can echo request content.
-  const { chat, cap } = llmFromEnv(env, fetch, {
-    onJsonModeOff: (count) => console.log(JSON.stringify({ msg: 'JSON mode disabled', count })),
-  });
+  const { chat, cap } = llmFromEnv(env);
   // The mode tells operators whether the switch took effect; it carries no setting values.
   console.log(JSON.stringify({ msg: 'AI reporter started', llm: chat ? 'on' : 'off' }));
   const pool = new Pool({ connectionString: env.DATABASE_URL, connectionTimeoutMillis: 3000,

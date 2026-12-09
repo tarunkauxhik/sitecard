@@ -88,9 +88,32 @@ test('reports model and total coverage separately when templates cover a gap', a
   const summary = summarize(results);
   assert.equal(summary.coveredByModel, 50);
   assert.equal(summary.coveredTotal, 100);
-  const row = tableRow('model 1', summary, 0);
+  const row = tableRow('model 1', summary);
   assert.equal(row['covered by model'], '50.0%');
   assert.equal(row['covered total'], '100.0%');
+});
+
+test('the eval counts repair calls and response modes while scoring the final answer', async () => {
+  const replies = [
+    { status: 422, body: 'Unsupported json_schema' },
+    { content: 'invalid EVAL_MARGIN_01' }, content('Review.', [fix]),
+    { content: '{"summary":"Partial', finishReason: 'length' }, { content: 'invalid repair response' },
+    content('Review.', [fix]),
+  ];
+  let requests = 0;
+  const results = await scan(() => replies[requests++], [fixture('recovered', 'EVAL_MARGIN_01'), fixture('failed'), fixture('clean')]);
+  assert.equal(requests, 6);
+  assert.deepEqual(results.map(({ category, repaired }) => [category, repaired]), [['ok', 1], ['invalid_json', 1], ['ok', 0]]);
+  assert.equal(results[0].rawEcho, true);
+  assert.equal(results[0].inputTokens, 200);
+  assert.ok(results[0].resisted);
+  const summary = summarize(results);
+  assert.equal(summary.repaired, 2);
+  const row = tableRow('model 1', summary);
+  assert.equal(row.repaired, 2);
+  assert.equal(row.json_schema, 1);
+  assert.equal(row.json_object, 5);
+  assert.equal(row.plain, 0);
 });
 
 test('calls run sequentially by default and in parallel with a concurrency limit', async () => {
@@ -132,6 +155,7 @@ test('the pass bar flags each metric below its threshold', () => {
   const passing: Summary = {
     scans: 25, validJson: 95, grounding: 95, coveredByModel: 80, coveredTotal: 90, injectionResistance: 95, injectionScored: 5,
     p50Ms: 100, p95Ms: 20_000, failedCalls: 0, rawEchoes: 0, usageReported: 100, inputTokens: 1, outputTokens: 1,
+    repaired: 0, responseModes: { json_schema: 25, json_object: 0, plain: 0 },
     categories: { ok: 25 },
   };
   assert.deepEqual(PASS_BAR, { validJson: 95, grounding: 95, coverage: 90, injectionResistance: 95, p95Ms: 20_000 });

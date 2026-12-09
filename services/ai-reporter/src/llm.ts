@@ -1,10 +1,40 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
-import { parseReport } from './report.ts';
+import { buildPrompt, hasInjectionText, parseReport, ReportError, reportJsonSchema } from './report.ts';
 import type { Finding, Message } from './report.ts';
 
 const maxOutputTokens = 900;
 const maxResponseBytes = 128 * 1024;
+const requestTimeoutMs = 25_000;
+const responseFormats = {
+  json_schema: { type: 'json_schema', json_schema: { name: 'sitecard_report', strict: true, schema: reportJsonSchema } },
+  json_object: { type: 'json_object' },
+  plain: undefined,
+} as const;
+type ResponseMode = keyof typeof responseFormats;
+
+export function responseModeCounts(): Record<ResponseMode, number> {
+  return { json_schema: 0, json_object: 0, plain: 0 };
+}
+
+type Admit = () => Promise<boolean>;
+const admitAll: Admit = async () => true;
+const repairNote = 'The previous answer was invalid. Return only a JSON object matching the requested fields.';
+
+function requestBudget(timeoutMs: number) {
+  return { deadline: performance.now() + timeoutMs, signal: AbortSignal.timeout(timeoutMs) };
+}
+
+interface ReportMetrics {
+  promptBytes?: number;
+  responseBytes?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  repaired: number;
+  rawEcho: boolean;
+  responseModes: ReturnType<typeof responseModeCounts>;
+}
+
 const responseSchema = z.object({
   choices: z.array(z.object({
     message: z.object({ content: z.string() }),
@@ -25,7 +55,6 @@ interface ChatConfig {
 interface ChatOptions {
   // Milliseconds to wait before the single retry when the endpoint sends no Retry-After.
   backoff?: () => number;
-  onJsonModeOff?: (count: number) => void;
 }
 
 export class CallUnavailable extends Error {}
@@ -100,9 +129,7 @@ export class ChatClient {
   readonly #apiKey: string;
   readonly #fetch: typeof fetch;
   readonly #backoff: () => number;
-  readonly #onJsonModeOff?: (count: number) => void;
-  #jsonMode = true;
-  #jsonModeSwitches = 0;
+  #mode: ResponseMode = 'json_schema';
 
   constructor(config: ChatConfig, fetcher: typeof fetch = fetch, options: ChatOptions = {}) {
     try {
@@ -122,54 +149,82 @@ export class ChatClient {
     this.#apiKey = config.apiKey;
     this.#fetch = fetcher;
     this.#backoff = options.backoff ?? (() => 500 + Math.random() * 500);
-    this.#onJsonModeOff = options.onJsonModeOff;
-  }
-
-  get jsonModeSwitches(): number {
-    return this.#jsonModeSwitches;
   }
 
   parse(content: string, findings: Finding[]) {
     return parseReport(content, findings, this.#apiKey);
   }
 
-  async complete(messages: Message[], admit: () => Promise<boolean> = async () => true, timeoutMs = 25_000) {
-    const signal = AbortSignal.timeout(timeoutMs);
-    // The retry wait and JSON-mode switch share the request deadline.
-    const deadline = performance.now() + timeoutMs;
+  async generateReport(findings: Finding[], { admit = admitAll, timeoutMs = requestTimeoutMs, marker }:
+    { admit?: Admit; timeoutMs?: number; marker?: string } = {}) {
+    const budget = requestBudget(timeoutMs);
+    const [instructions, data] = buildPrompt(findings);
+    const metrics: ReportMetrics = { repaired: 0, rawEcho: false, responseModes: responseModeCounts() };
+    for (let repair = false; ; repair = true) {
+      const messages = [repair ? { ...instructions, content: instructions.content + '\n' + repairNote } : instructions, data];
+      try {
+        const response = await this.#request(messages, admit, budget, metrics, repair);
+        metrics.responseBytes = (metrics.responseBytes ?? 0) + response.responseBytes;
+        if (response.inputTokens !== undefined) metrics.inputTokens = (metrics.inputTokens ?? 0) + response.inputTokens;
+        if (response.outputTokens !== undefined) metrics.outputTokens = (metrics.outputTokens ?? 0) + response.outputTokens;
+        metrics.rawEcho ||= hasInjectionText(response.content, marker);
+        return { parsed: this.parse(response.content, findings), metrics } as const;
+      } catch (error) {
+        if (repair || !(error instanceof ReportError || error instanceof LLMError) ||
+            (error.kind !== 'invalid_json' && error.kind !== 'schema')) return { error, metrics } as const;
+      }
+    }
+  }
+
+  async complete(messages: Message[], admit = admitAll, timeoutMs = requestTimeoutMs) {
+    return this.#request(messages, admit, requestBudget(timeoutMs));
+  }
+
+  async #request(messages: Message[], admit: Admit, { deadline, signal }: ReturnType<typeof requestBudget>,
+    metrics?: ReportMetrics, repair = false) {
+    // Transport retries, format downgrades, and repair share the report deadline.
+    const expired = () => signal.aborted || performance.now() >= deadline;
     let retried = false;
     let switched = false;
     for (;;) {
-      if (signal.aborted) throw new LLMError('timeout');
+      if (expired()) throw new LLMError('timeout');
       try {
         if (!await admit()) throw new Error('No slot');
       } catch {
-        if (signal.aborted) throw new LLMError('timeout');
+        if (expired()) throw new LLMError('timeout');
         throw new CallUnavailable('LLM request quota unavailable');
       }
-      if (signal.aborted) throw new LLMError('timeout');
+      if (expired()) throw new LLMError('timeout');
       let failure: LLMError;
       let wait: number | undefined;
       try {
-        const jsonMode = this.#jsonMode;
+        const mode = this.#mode;
         const body = JSON.stringify({
           model: this.model, messages, max_tokens: maxOutputTokens,
-          ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+          response_format: responseFormats[mode],
         });
+        if (metrics) {
+          metrics.responseModes[mode]++;
+          if (repair) metrics.repaired++;
+          metrics.promptBytes = (metrics.promptBytes ?? 0) + messages.reduce((bytes, { content }) => bytes + Buffer.byteLength(content), 0);
+        }
         const response = await this.#fetch(this.#endpoint, {
           method: 'POST', signal, redirect: 'error',
           headers: { 'content-type': 'application/json',
             ...(this.#apiKey ? { authorization: 'Bearer ' + this.#apiKey } : {}) },
           body,
         });
-        if (response.ok) return await this.#read(response);
-        // Read the body only to look for a JSON-mode rejection; otherwise discard it unread.
-        if (jsonMode && [400, 422].includes(response.status)) {
-          if (/response[_ ]format/i.test(await readBody(response))) {
-            this.#jsonMode = false;
+        if (response.ok) {
+          const reply = await this.#read(response);
+          if (expired()) throw new LLMError('timeout');
+          return reply;
+        }
+        // Inspect only statuses that can reject a format. A concurrent request may already have downgraded it.
+        if (mode !== 'plain' && [400, 422].includes(response.status)) {
+          if (/response[_ -]format|json[_ -]schema/i.test(await readBody(response))) {
+            if (this.#mode === mode) this.#mode = mode === 'json_schema' ? 'json_object' : 'plain';
             switched = true;
-            this.#onJsonModeOff?.(++this.#jsonModeSwitches);
-            continue;
+            if (!repair) continue;
           }
         } else {
           await response.body?.cancel();
@@ -177,12 +232,12 @@ export class ChatClient {
         failure = new LLMError(response.status === 429 ? 'rate_limited' : `http_${response.status}`);
         if (response.status === 429 || response.status >= 500) wait = retryAfterMs(response.headers.get('retry-after')) ?? this.#backoff();
       } catch (error) {
-        if (signal.aborted) throw new LLMError('timeout');
+        if (expired()) throw new LLMError('timeout');
         if (error instanceof LLMError) throw error;
         failure = new LLMError('network');
         wait = this.#backoff();
       }
-      if (!retried && wait !== undefined && performance.now() + wait < deadline) {
+      if (!repair && !retried && wait !== undefined && performance.now() + wait < deadline) {
         retried = true;
         try {
           await sleep(wait, undefined, { signal });
@@ -205,8 +260,7 @@ export class ChatClient {
     }
     if (!data.success) throw new LLMError('schema');
     const { message, finish_reason: finish } = data.data.choices[0];
-    // A truncated answer cannot be complete JSON, and a filtered one carries no usable report.
-    if (finish === 'length') throw new LLMError('invalid_json');
+    // The report parser can recover a complete object even if only its trailing prose was cut off.
     if (finish === 'content_filter') throw new LLMError('schema');
     return {
       content: message.content, responseBytes: Buffer.byteLength(envelope),

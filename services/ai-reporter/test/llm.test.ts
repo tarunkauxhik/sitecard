@@ -11,16 +11,15 @@ const findings: Finding[] = [{ id: 'headers.csp_missing', severity: 'warning', t
 async function call(replies: MockReply[], options: { timeoutMs?: number; backoff?: () => number } = {}) {
   let requests = 0;
   let slots = 0;
-  let switches = 0;
   const endpoint = await startMockEndpoint(() => replies[Math.min(requests++, replies.length - 1)] ??
     { content: JSON.stringify({ summary: 'ok', fixes: [] }) });
   const chat = new ChatClient({ baseURL: endpoint.baseURL, model: 'your-model', apiKey: '' }, fetch,
-    { backoff: 'backoff' in options ? options.backoff : () => 0, onJsonModeOff: () => { switches++; } });
+    { backoff: 'backoff' in options ? options.backoff : () => 0 });
   const started = performance.now();
   try {
     const result = await chat.complete(buildPrompt(findings), async () => { slots++; return true; },
       options.timeoutMs).then((value) => value, (error: unknown) => error);
-    return { result, requests, slots, switches, elapsed: performance.now() - started, chat };
+    return { result, requests, slots, elapsed: performance.now() - started };
   } finally {
     endpoint.close();
   }
@@ -98,23 +97,20 @@ test('a slow endpoint is a timeout and is not retried', async () => {
   assert.ok(elapsed < 900);
 });
 
-test('counts the JSON-mode switch and reports a plain-mode failure after it as json_mode_rejected', async () => {
+test('reports a plain-mode failure after both downgrades as json_mode_rejected', async () => {
   const reject = { status: 400, body: JSON.stringify({ error: { param: 'response_format' } }) };
-  const recovered = await call([reject, okReply]);
+  const recovered = await call([reject, reject, okReply]);
   assert.equal(kind(recovered.result), 'ok');
-  assert.equal(recovered.switches, 1);
-  assert.equal(recovered.chat.jsonModeSwitches, 1);
-  const failed = await call([reject, { status: 400 }]);
+  assert.equal(recovered.requests, 3);
+  const failed = await call([reject, reject, { status: 400 }]);
   assert.equal(kind(failed.result), 'json_mode_rejected');
-  assert.equal(failed.switches, 1);
-  assert.equal(failed.requests, 2);
+  assert.equal(failed.requests, 3);
 });
 
 test('unusable envelopes map to content categories', async () => {
   const cases: [MockReply, string][] = [
     [{ status: 200, body: 'not json' }, 'invalid_json'],
     [{ status: 200, body: JSON.stringify({ choices: [] }) }, 'schema'],
-    [{ ...okReply, finishReason: 'length' }, 'invalid_json'],
   ];
   for (const [reply, expected] of cases) assert.equal(kind((await call([reply])).result), expected);
 });

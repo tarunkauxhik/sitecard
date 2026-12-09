@@ -165,6 +165,10 @@ Done:
   and warning findings with labeled templates. It uses a 25 s call deadline and a 900-token
   output limit. The web wait is 30 s. The eval paces sequential calls, reports model and total
   coverage, and checks a 20 s p95 target for recommendations after scan completion.
+  The follow-up asks for strict structured output and remembers downgrades to JSON object and
+  plain text. The reporter extracts a JSON object from surrounding text, shortens overlong prose,
+  and makes one repair request for invalid JSON or schema within the original deadline. Eval and
+  logs count repair requests and output modes.
 
 - CI speedup is implemented on `ci/speed`. PRs run checks for changed areas and `ci-ok` gates
   the result. Main pushes run the full suite. Buildx uses a GHCR cache and the two isolation
@@ -303,4 +307,9 @@ Hosted timings and the GHCR cache export are pending a run of the new workflow.
 Verification (2026-12-09), `fix/ai-quality`. `task lint`, web typechecking, and `task test` with
 local Postgres, Kafka and Redis passed. All 70 reporter tests ran. The mock eval passed with
 25 of 25 fixtures `ok` and 100% injection resistance across the five attack fixtures. The real
-eval is pending.
+eval then returned 21 `ok`, three `invalid_json`, and one `schema`. Valid JSON and coverage were
+84%, injection resistance and grounding were 100%, and p95 was 10.3 s.
+
+Verification (2026-12-09), structured-output follow-up on `fix/ai-quality`. `task lint`, web
+typechecking, and `task test` with local Postgres, Kafka and Redis passed. All 77 reporter tests
+ran. The mock eval passed 25 of 25 fixtures. The real eval for this revision is pending.

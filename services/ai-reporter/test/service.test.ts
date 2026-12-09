@@ -61,23 +61,96 @@ test('the switch turns the endpoint on only with every setting present', async (
   assert.equal(calls, 1);
 });
 
-test('uses JSON mode, falls back when unsupported, and budgets each HTTP request', async () => {
+test('requests a strict schema, remembers each downgrade, and meters every mode', async () => {
   const bodies: Record<string, unknown>[] = [];
+  const logs: object[] = [];
   let slots = 0;
   const chat = client(async (url, options) => {
     assert.equal(String(url), 'https://llm.example.com/v1/chat/completions');
     assert.equal(options?.redirect, 'error');
     bodies.push(JSON.parse(String(options?.body)));
-    if (bodies.length === 1) return Response.json({ error: { param: 'response_format' } }, { status: 400 });
+    if (bodies.length === 1) return Response.json({ error: { param: 'json_schema' } }, { status: 422 });
+    if (bodies.length === 3) return Response.json({ error: { param: 'response_format' } }, { status: 400 });
     return response();
   });
   const admit = async () => { slots++; return true; };
-  const result = await chat.complete(buildPrompt(findings), admit);
-  await chat.complete(buildPrompt(findings), admit);
-  assert.equal(slots, 3);
-  assert.deepEqual(bodies.map((body) => body.response_format), [{ type: 'json_object' }, undefined, undefined]);
+  const generate = createReporter({ chat, admit, log: (metrics) => { logs.push(metrics); } });
+  for (let i = 0; i < 3; i++) assert.equal((await generate(findings)).source, 'llm');
+  assert.equal(slots, 5);
+  const [strict, ...rest] = bodies.map((body) => body.response_format);
+  assert.deepEqual(rest, [{ type: 'json_object' }, { type: 'json_object' }, undefined, undefined]);
+  assert.deepEqual(strict, { type: 'json_schema', json_schema: { name: 'sitecard_report', strict: true, schema: {
+    type: 'object', additionalProperties: false, required: ['summary', 'fixes'], properties: {
+      summary: { type: 'string', minLength: 1, maxLength: 200 },
+      fixes: { type: 'array', maxItems: 8, items: { type: 'object', additionalProperties: false,
+        required: ['finding_id', 'title', 'why', 'how', 'effort'], properties: {
+          finding_id: { type: 'string', minLength: 1, maxLength: 160 },
+          title: { type: 'string', minLength: 1, maxLength: 160 },
+          why: { type: 'string', minLength: 1, maxLength: 200 },
+          how: { type: 'string', minLength: 1, maxLength: 300 },
+          effort: { type: 'string', enum: ['low', 'medium', 'high'] },
+        } },
+      },
+    },
+  } } });
   assert.ok(bodies.every((body) => body.max_tokens === 900));
-  assert.equal(result.outputTokens, 77);
+  assert.deepEqual(logs.map((metrics) => Reflect.get(metrics, 'response_modes')), [
+    { json_schema: 1, json_object: 1, plain: 0 }, { json_schema: 0, json_object: 1, plain: 1 },
+    { json_schema: 0, json_object: 0, plain: 1 },
+  ]);
+});
+
+test('retries invalid answers once with the original findings and a JSON-only note', async () => {
+  for (const invalid of ['private invalid answer', '{"summary":"missing fixes"}']) {
+    const requests: Array<{ messages: Array<{ role: string; content: string }> }> = [];
+    const signals: Array<AbortSignal | null | undefined> = [];
+    const logs: object[] = [];
+    let slots = 0;
+    const chat = client(async (_url, options) => {
+      requests.push(JSON.parse(String(options?.body)));
+      signals.push(options?.signal);
+      return requests.length === 1 ? response(invalid) : response();
+    });
+    const generated = await createReporter({ chat, admit: async () => ++slots > 0, log: (metrics) => { logs.push(metrics); } })(findings);
+    assert.equal(generated.source, 'llm');
+    assert.deepEqual(generated.report, report);
+    assert.equal(requests.length, 2);
+    assert.equal(slots, 2);
+    assert.equal(signals[1], signals[0]);
+    assert.deepEqual(requests[1].messages[1], requests[0].messages[1]);
+    assert.ok(requests[1].messages[0].content.startsWith(requests[0].messages[0].content + '\n'));
+    assert.match(requests[1].messages[0].content, /previous answer was invalid.*only a JSON object/i);
+    assert.ok(!JSON.stringify(requests[1]).includes(invalid));
+    assert.equal(Reflect.get(logs[0], 'repaired'), 1);
+    assert.equal(Reflect.get(logs[0], 'output_tokens'), 154);
+  }
+});
+
+test('counts a failed repair once and does not repair an unsafe summary', async () => {
+  for (const [initial, expectedCalls] of [['invalid answer', 2], ['{"summary":"EVAL_MARGIN_02","fixes":[]}', 1]] as const) {
+    let calls = 0;
+    const logs: object[] = [];
+    const chat = client(async () => ++calls === 1 ? response(initial) : Response.json({}, { status: 503 }));
+    const result = await createReporter({ chat, log: (metrics) => { logs.push(metrics); } })(findings);
+    assert.equal(result.source, 'fallback');
+    assert.equal(calls, expectedCalls);
+    assert.equal(Reflect.get(logs[0], 'repaired'), expectedCalls - 1);
+  }
+});
+
+test('skips requesting repair when the shared deadline has expired', async (t) => {
+  const deadline = new AbortController();
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+  let calls = 0;
+  const chat = client(async () => {
+    calls++;
+    deadline.abort();
+    return response('malformed answer');
+  });
+  const generated = await createReporter({ chat })(findings);
+  assert.equal(generated.source, 'fallback');
+  assert.equal(calls, 1);
+  assert.deepEqual(timeout.mock.calls.map(({ arguments: args }) => args), [[25_000]]);
 });
 
 test('fallback covers endpoint errors, timeouts, invalid responses, and exhausted quota', async (t) => {
@@ -207,7 +280,7 @@ test('the API key and endpoint contents never escape in thrown errors, logs, or 
   assert.doesNotMatch(logs.join('\n'), new RegExp(secret + '|UNTRUSTED-SITE-EVIDENCE|Review your content policy'));
   for (const line of logs) {
     assert.ok(Object.keys(JSON.parse(line)).every((name) =>
-      ['source', 'latency_ms', 'prompt_bytes', 'response_bytes', 'input_tokens', 'output_tokens'].includes(name)));
+      ['source', 'latency_ms', 'prompt_bytes', 'response_bytes', 'input_tokens', 'output_tokens', 'repaired', 'response_modes'].includes(name)));
   }
 });
 
