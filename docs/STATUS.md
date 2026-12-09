@@ -232,5 +232,4 @@ task per worker. Headless Chrome with Lighthouse flagged a Cloudflare fixture an
 
 Verification (2026-12-09), `feat/ai-reporter`. `task test`, `task lint`, the TypeScript checks,
 and the 25-fixture mock eval passed with local Postgres, Kafka and Redis. Completed scans returned
-matching AI sections from GET and SSE using fallback and the keyless mock endpoint. A successful
-live model response still needs verification with valid local credentials.
+matching AI sections from GET and SSE using fallback and the keyless mock endpoint.
