@@ -20,18 +20,18 @@ export function CachedReportBanner({
   onScanAgain: () => void;
 }) {
   return (
-    <div className="my-4 flex flex-wrap items-center justify-between gap-3 border-y border-rule py-3">
+    <div className="mt-5 flex flex-wrap items-center justify-between gap-3 bg-surface p-4">
       <div>
         <p>Cached report from <time dateTime={completedAt}>{reportAge(completedAt)}</time></p>
-        {freshDenied && <p role="status" className="text-sm text-muted">You can scan this URL again once every 10 minutes.</p>}
+        {freshDenied && <p role="status" className="text-meta text-muted">You can scan this URL again once every 10 minutes.</p>}
       </div>
       <button
         type="button"
         disabled={busy}
         onClick={onScanAgain}
-        className="min-h-11 cursor-pointer bg-accent px-4 font-semibold text-on-accent disabled:cursor-not-allowed disabled:opacity-60"
+        className="primary-button disabled:cursor-wait"
       >
-        {busy ? "Starting…" : "Scan again"}
+        {busy ? "Scanning…" : "Scan again"}
       </button>
     </div>
   );

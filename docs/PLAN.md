@@ -75,32 +75,7 @@ flowchart LR
 
 ## 4. Design and UX rules
 
-**Look:** an inspection report from a serious lab. Off-white paper background, near-black ink, ONE
-accent colour (amber) for the primary action. IBM Plex Sans for UI, IBM Plex Mono for data. Big
-monospace letter grades. Thin 1px rules, no shadows. Dark mode via tokens. Motion only when it means
-something; respect `prefers-reduced-motion`.
-
-**UX principles**
-1. Value in 3 seconds (fast checks report first).
-2. Show your work: every finding links to evidence.
-3. Plain words first, raw detail on demand.
-4. Honest states: queued, running, partial, failed, cached, with timestamps. No fake progress.
-5. One primary action per screen.
-6. No walls: no signup, email capture or cookie popup before value.
-7. WCAG 2.2 AA, full keyboard use.
-8. Our own site must score A on Sitecard.
-
-**Engaging without slop:** 3 real recent reports as cards under the scan box; "See an example report"
-one click away; before/after after a rescan ("C → B, 2 fixes done"); errors that teach.
-
-**Anti-AI-slop: never**
-- Gradients, glassmorphism, blobs, 3D illustrations, emoji icons, sparkle/"AI-powered" badges.
-- The "three icon cards" features row. Fake testimonials, logos or counters (all numbers are live).
-- Words: unlock, supercharge, seamless, effortless, revolutionize, elevate, cutting-edge.
-- Vague claims ("blazing fast"). Say the number.
-
-**Responsive:** mobile < 640px (one column, accordions, 44px touch targets), tablet 640–1024 (two
-columns), desktop > 1024 (score rail | findings | sticky fix list). Landing JS < 150 KB, LCP < 2 s.
+Follow [the Sitecard design specification](DESIGN.md) for the landing and scan report pages.
 
 ---
 

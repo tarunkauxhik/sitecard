@@ -20,7 +20,7 @@ describe("ScoreSummary", () => {
   it("renders the grade, overall score, and a short explanation from scored checks", () => {
     const html = render(score, [headers, { ...headers, check: "tech", findings: [critical] }]);
     expect(html).toContain("Site grade");
-    expect(html).toMatch(/<p[^>]*>C<\/p>/);
+    expect(html).toMatch(/Grade <\/span>C<\/p>/);
     expect(html).toContain("70/100");
     expect(html).toContain("2 warnings in Security headers");
     expect(html).not.toContain("critical");
@@ -50,15 +50,15 @@ describe("ScoreSummary", () => {
 
   it("shows unavailable when the scan has no report or no scored checks", () => {
     const noScores = { ...score, grade: null, overall: null, checks: { headers: null, dns_tls: null } };
-    expect(render(null)).toContain("Not available");
-    expect(render(noScores)).toContain("Not available");
+    expect(render(null)).toContain("Grade unavailable");
+    expect(render(noScores)).toContain("Grade unavailable");
     expect(render(noScores)).toContain("No scored checks finished successfully.");
   });
 
   it("explains that bot protection prevented a grade", () => {
     const noScores = { ...score, version: 2, grade: null, overall: null, checks: { headers: null, dns_tls: null } };
     const html = render(noScores, [{ ...headers, status: "blocked", blocked_by_bot_protection: true }]);
-    expect(html).toContain("Not available");
+    expect(html).toContain("Grade unavailable");
     expect(html).toContain("Bot protection blocked scoring.");
   });
 });

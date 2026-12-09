@@ -2,7 +2,7 @@
 import { act, createElement, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Scan } from "../../../lib/api";
+import type { CheckResult, Scan } from "../../../lib/api";
 import { ScanReport } from "./scan-report";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
@@ -71,7 +71,7 @@ describe("recommendations on the scan report", () => {
     await renderReport();
     const events = FakeEventSource.latest;
     act(() => events.emit("snapshot", running));
-    expect(container.textContent).toContain("Running.");
+    expect(container.textContent).toContain("Scanning…");
     await advance(11_000);
 
     const complete = completedAt(Date.now() + skew);
@@ -81,7 +81,7 @@ describe("recommendations on the scan report", () => {
       events.emit("update", complete);
       events.serverClose();
     });
-    expect(container.textContent).toContain("Done");
+    expect(container.textContent).toContain("All checks finished");
     await advance(2_999);
     expect(fetchScan).not.toHaveBeenCalled();
     await advance(1);
@@ -89,7 +89,7 @@ describe("recommendations on the scan report", () => {
       expect.objectContaining({ cache: "no-store" }));
 
     await advance(9_000);
-    expect(container.querySelector("#recommended-fixes")?.textContent).toBe("Recommended fixes");
+    expect(container.querySelector("#recommended-fixes")?.textContent).toBe("Fix these first");
     expect(container.textContent).toContain("Enable HSTS");
     expect(fetchScan).toHaveBeenCalledTimes(4);
     await advance(60_000);
@@ -115,4 +115,84 @@ describe("recommendations on the scan report", () => {
     await advance(60_000);
     expect(fetchScan).toHaveBeenCalledTimes(initialRequests + 9);
   });
+
+  const check = (name: string, status: CheckResult["status"] = "ok"): CheckResult => ({
+    check: name, status, duration_ms: 8, error: "", findings: [],
+  });
+  const id = "12345678-1234-1234-1234-123456789abc";
+  const scan = { ...running, scan_id: id, expected_checks: ["headers", "dns_tls", "tech", "perf"] };
+  const scored: Scan = {
+    ...scan, status: "partial", completed_at: "2026-12-09T12:00:10Z", ai,
+    checks: [check("headers"), check("dns_tls"), check("tech", "failed")],
+    score: { grade: "C", overall: 76.5, version: 2, checks: { headers: 78, dns_tls: 75, perf: null } },
+  };
+
+  it("shows the expected checklist, marks arrivals, and stamps a live partial grade once", async () => {
+    await renderReport(false, id);
+    const events = FakeEventSource.latest;
+    const item = (name: string) => container.querySelector(`[data-check="${name}"]`)?.textContent;
+    act(() => events.emit("snapshot", { ...scan, status: "queued" }));
+    expect(container.textContent).toContain("Queued. Waiting for a worker.");
+    expect(container.textContent).toContain("Grading…");
+    expect(item("headers")).toContain("Waiting for result");
+    expect(item("perf")).toContain("Waiting for result");
+
+    act(() => events.emit("update", { ...scan, checks: [check("headers"), check("tech", "failed")] }));
+    expect(item("headers")).toContain("Finished");
+    expect(item("tech")).toContain("Failed");
+    expect(item("dns_tls")).toContain("Waiting for result");
+    expect(container.querySelector(".placard-stamp")).toBeNull();
+
+    act(() => events.emit("update", scored));
+    expect(container.querySelector(".placard-stamp")).toBeTruthy();
+    expect(container.textContent).toContain("Based on 2 of 3 scored checks");
+    expect(container.textContent).toContain("Report 12345678");
+    expect(container.querySelector("[aria-labelledby='check-perf']")?.textContent).toContain("Not available");
+    expect(container.textContent).not.toContain("Grading…");
+    expect(item("headers")).toBeUndefined();
+  });
+
+  it("leaves a failed report unissued and never restamps a report opened after completion", async () => {
+    await renderReport();
+    act(() => FakeEventSource.latest.emit("snapshot", { ...completedAt(Date.now()), status: "failed" }));
+    expect(container.textContent).toContain("Grade unavailable");
+    expect(container.querySelector(".placard-stamp")).toBeNull();
+
+    await renderReport(false, id);
+    act(() => FakeEventSource.latest.emit("snapshot", scored));
+    expect(container.textContent).toContain("Report 12345678");
+    expect(container.querySelector(".placard-stamp")).toBeNull();
+  });
+
+  it("copies the stable report URL and exposes a selectable field if copying fails", async () => {
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Denied"));
+    const clipboard = vi.spyOn(window, "navigator", "get").mockReturnValue(Object.assign(Object.create(navigator), {
+      clipboard: { writeText },
+    }));
+    try {
+      fetchScan.mockImplementation(async () => Response.json(scored));
+      await renderReport(true, id);
+      const button = [...container.querySelectorAll("button")].find((node) => node.textContent === "Copy link")!;
+      await act(async () => button.click());
+      const url = new URL(`/scan/${id}`, window.location.origin).href;
+      expect(writeText).toHaveBeenCalledWith(url);
+      expect(container.textContent).toContain("Link copied.");
+      await act(async () => button.click());
+      expect(container.textContent).toContain("Couldn’t copy the link.");
+      expect(container.querySelector<HTMLInputElement>("#report-link")?.value).toBe(url);
+    } finally {
+      clipboard.mockRestore();
+    }
+  });
+
+  it.each([[404, "not_found", "We couldn’t find this report."], [503, "unavailable", "Couldn’t load the report."]])(
+    "distinguishes HTTP %s from other report errors", async (status, code, message) => {
+      fetchScan.mockImplementation(async () => Response.json({ error: { code } }, { status }));
+      await renderReport(true);
+      expect(container.textContent).toContain(message);
+      if (status === 503) {
+        expect([...container.querySelectorAll("button")].some((button) => button.textContent === "Try again")).toBe(true);
+      }
+    },
+  );
 });

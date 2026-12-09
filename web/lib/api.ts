@@ -68,6 +68,10 @@ export function aiPendingUntil(scan: Scan): number | undefined {
 // Those scans always reported the two scored fast checks.
 const LEGACY_EXPECTED = ["headers", "dns_tls"];
 
+export function expectedChecks(scan: Scan): readonly string[] {
+  return scan.expected_checks ?? LEGACY_EXPECTED;
+}
+
 // reportChecks orders report sections by the scan's expected checks. Once the scan is final,
 // an expected check without a result maps to undefined so the report can mark it not available.
 export function reportChecks(scan: Scan | null): Map<string, CheckResult | undefined> {
@@ -75,7 +79,7 @@ export function reportChecks(scan: Scan | null): Map<string, CheckResult | undef
   if (!scan) return checks;
   const results = new Map(scan.checks.map((check) => [check.check, check]));
   const final = FINAL_STATUSES.has(scan.status);
-  for (const name of scan.expected_checks ?? LEGACY_EXPECTED) {
+  for (const name of expectedChecks(scan)) {
     if (final || results.has(name)) checks.set(name, results.get(name));
   }
   for (const [name, check] of results) checks.set(name, check);
@@ -84,12 +88,12 @@ export function reportChecks(scan: Scan | null): Map<string, CheckResult | undef
 
 // Cloudflare's 429 page has no CORS headers, so the browser reports it as a
 // failed fetch. Both cases get one message because the page cannot tell them apart.
-export const NETWORK_MESSAGE = "Too many scans or a network problem. Wait a few seconds and try again.";
+export const NETWORK_MESSAGE = "Couldn’t start the scan. Wait a few seconds and try again.";
 
 const HINTS: Record<string, string> = {
   invalid_url: "Enter a public website address, like example.com.",
-  blocked_host: "Sitecard only scans public websites, not private or internal addresses.",
-  dns_failed: "Check the spelling, or try again if the domain is new.",
+  blocked_host: "Sitecard only scans public websites. Enter a public website address.",
+  dns_failed: "Couldn’t find this hostname. Check the spelling and try again.",
 };
 
 export class ApiError extends Error {
@@ -112,8 +116,7 @@ export function errorMessage(status: number, body: unknown, retryAfter: string |
   const err = (body as { error?: { code?: unknown; message?: unknown } } | null)?.error;
   const code = typeof err?.code === "string" ? err.code : "";
   const message = typeof err?.message === "string" ? err.message : "";
-  if (!message) return "Something went wrong on our side. Try again in a minute.";
-  return HINTS[code] ? `${message} ${HINTS[code]}` : message;
+  return HINTS[code] ?? (message || "Something went wrong on our side. Try again in a minute.");
 }
 
 function apiURL(path: string): string {
@@ -160,7 +163,9 @@ export function scanReportPath(scan: ScanSubmission): string {
 }
 
 export async function getScan(id: string, signal?: AbortSignal): Promise<Scan> {
-  return (await request(`/v1/scans/${encodeURIComponent(id)}`, { signal, cache: "no-store" })) as Scan;
+  const scan = await request(`/v1/scans/${encodeURIComponent(id)}`, { signal, cache: "no-store" }) as Scan | null;
+  if (!scan || !Array.isArray(scan.checks)) throw new ApiError("unavailable", "Couldn’t load the report.");
+  return scan;
 }
 
 export function scanEventsURL(id: string): string {

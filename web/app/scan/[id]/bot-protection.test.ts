@@ -17,8 +17,9 @@ it("shows one vendor notice for fast or browser-only detection", () => {
   const browser = { ...blocked, check: "perf" };
   for (const checks of [[blocked, browser], [browser]]) {
     const html = render(checks);
-    expect(html.match(/This site blocks automated scans/g)).toHaveLength(1);
-    expect(html).toContain("This site blocks automated scans (Cloudflare). Results below may describe the protection page, not the site.");
+    expect(html.match(/Bot protection/g)).toHaveLength(1);
+    expect(html).toContain("Bot protection (Cloudflare) blocked");
+    expect(html).toContain("Scores from blocked checks are excluded.");
   }
 });
 

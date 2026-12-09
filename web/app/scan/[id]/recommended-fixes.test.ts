@@ -37,7 +37,7 @@ function render(ai: Scan["ai"], completedAt = now, at = now) {
 describe("recommended fixes", () => {
   it("renders report fields as text and links the fix to its finding", () => {
     const html = render(report);
-    expect(html).toContain("Recommended fixes");
+    expect(html).toContain("Fix these first");
     expect(html).toContain("&lt;strong&gt;Review the findings&lt;/strong&gt;");
     expect(html).toContain("&lt;b&gt;Set HSTS&lt;/b&gt;");
     expect(html).toContain("&lt;i&gt;It helps browsers use HTTPS.&lt;/i&gt;");
@@ -70,9 +70,9 @@ describe("recommended fixes", () => {
 
   it("shows pending only for recent, explicitly pending reports", () => {
     expect(render(null, now, now + 44_999)).toContain("Writing recommendations…");
-    expect(render(null, now, now + 45_000)).toBe("");
+    expect(render(null, now, now + 45_000)).toContain("Recommendations aren’t available.");
     expect(render(null, now + 1000)).toContain("Writing recommendations…");
-    expect(render(undefined)).toBe("");
-    expect(render(report, now, now + 45_000)).toContain("Recommended fixes");
+    expect(render(undefined)).not.toContain("Writing recommendations…");
+    expect(render(report, now, now + 45_000)).toContain("Fix these first");
   });
 });

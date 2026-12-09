@@ -181,6 +181,11 @@ Done:
   the result. Main pushes run the full suite. Buildx uses a GHCR cache and the two isolation
   matrices load prebuilt images on x64 and ARM64. Only the main image job writes to GHCR.
 
+- Step 4 task 5 redesigns the landing and scan report on `feat/ui`. [DESIGN.md](DESIGN.md) records
+  the inspection-card rules and the real `example.com` sample. The report shows expected checks
+  as they return, an issued grade with its report ID, a share link, and evidence with passing
+  findings collapsed. The routes keep the existing content security policy and rendering checks.
+
 Next:
 
 1. Run `npm run eval -- --check` from `services/ai-reporter` with the configured model. Review
@@ -366,3 +371,10 @@ Verification (2026-12-09), `fix/ai-prod-tokens`. `task lint` (including reporter
 `task test` with local Postgres, Kafka and Redis passed. All 80 reporter tests ran. The mock eval
 passed all 30 fixtures and met the pass bar. Next, run `npm run eval -- --check` from
 `services/ai-reporter` against the configured endpoint.
+
+Verification (2026-12-10), `feat/ui`. `task test` passed with disposable Postgres and local Kafka
+and Redis (69 web tests). `task lint` and the web production build passed. Lighthouse 13.7.0 on
+the local production `/` scored 100 in Performance, Accessibility, Best Practices, and SEO in
+both themes. LCP was 0.77 s in light mode and 0.76 s in dark mode, with zero CLS and 149,976 bytes
+of initial JavaScript transferred in each. Next, review the branch and verify telemetry on a Vercel
+deployment with platform system environment variables exposed.
