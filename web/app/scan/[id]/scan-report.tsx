@@ -1,11 +1,13 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { type CheckResult, FINAL_STATUSES, reportChecks, type Scan, type ScanStatus } from "@/lib/api";
+import { ApiError, type CheckResult, FINAL_STATUSES, getScan, NETWORK_MESSAGE, reportChecks, type Scan, scanReportPath, type ScanStatus, startScan } from "@/lib/api";
 import { evidenceText, groupFindings, groupTechFindings } from "@/lib/findings";
 import { watchScan } from "@/lib/scan-progress";
 import { BrowserSkipped, ScreenshotSection } from "./browser-checks";
+import { CachedReportBanner } from "./cached-report";
 import { SCORED_CHECK_NAMES, ScoreSummary } from "./score-summary";
 
 const STATUS_TEXT: Record<ScanStatus, string> = {
@@ -36,15 +38,41 @@ const SEVERITY_STYLE = {
   pass: { label: "Pass", className: "text-pass" },
 } as const;
 
-export function ScanReport({ id }: { id: string }) {
+export function ScanReport({ id, cached, freshDenied }: { id: string; cached: boolean; freshDenied: boolean }) {
+  const router = useRouter();
   const [scan, setScan] = useState<Scan | null>(null);
   const [error, setError] = useState("");
   const [gaveUp, setGaveUp] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState("");
 
-  useEffect(() => watchScan(id, (next) => {
-    setScan(next);
-    setError("");
-  }, setError, () => setGaveUp(true)), [id]);
+  useEffect(() => {
+    function accept(next: Scan) {
+      setScan(next);
+      setError("");
+    }
+    if (!cached) return watchScan(id, accept, setError, () => setGaveUp(true));
+    const controller = new AbortController();
+    getScan(id, controller.signal).then(accept, (err: unknown) => {
+      if (!controller.signal.aborted) setError(err instanceof ApiError ? err.message : NETWORK_MESSAGE);
+    });
+    return () => controller.abort();
+  }, [id, cached]);
+
+  async function scanAgain(url: string) {
+    setRefreshing(true);
+    setRefreshError("");
+    try {
+      const result = await startScan(url, true);
+      const path = scanReportPath(result);
+      if (result.scan_id === id) router.replace(path);
+      else router.push(path);
+    } catch (err) {
+      setRefreshError(err instanceof ApiError ? err.message : NETWORK_MESSAGE);
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   const isFinal = scan && FINAL_STATUSES.has(scan.status);
   const checks = reportChecks(scan);
@@ -59,6 +87,11 @@ export function ScanReport({ id }: { id: string }) {
       <h1 className="mt-2 text-2xl font-semibold tracking-tight break-all sm:text-3xl">
         {scan ? scan.url : "Scan report"}
       </h1>
+
+      {cached && scan?.completed_at && (scan.status === "done" || scan.status === "partial") && (
+        <CachedReportBanner completedAt={scan.completed_at} busy={refreshing} freshDenied={freshDenied} onScanAgain={() => void scanAgain(scan.url)} />
+      )}
+      {refreshError && <p role="alert" className="text-critical">{refreshError}</p>}
 
       <div aria-live="polite" className="mt-4 space-y-2">
         {scan && (scan.score || isFinal) && <ScoreSummary score={scan.score} checks={scan.checks} />}

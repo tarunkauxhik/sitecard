@@ -60,7 +60,7 @@ func ScanChecks(browser bool) []string {
 	return checks
 }
 
-func (s *Store) CreateScan(ctx context.Context, domain string, scan Scan) error {
+func (s *Store) CreateScan(ctx context.Context, domain string, scan Scan) (Scan, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	if len(scan.ExpectedChecks) == 0 {
@@ -71,7 +71,8 @@ func (s *Store) CreateScan(ctx context.Context, domain string, scan Scan) error 
 		kinds = append(kinds, "browser")
 	}
 
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	accepted := scan
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var siteID int64
 		err := tx.QueryRow(ctx, `INSERT INTO sites (domain) VALUES ($1)
 			ON CONFLICT (domain) DO UPDATE SET domain = EXCLUDED.domain RETURNING id`, domain).Scan(&siteID)
@@ -79,10 +80,27 @@ func (s *Store) CreateScan(ctx context.Context, domain string, scan Scan) error 
 			return &queryError{"upsert site", err}
 		}
 
-		if _, err := tx.Exec(ctx, `INSERT INTO scans (id, site_id, url, status, trigger, requested_at, deadline_at, expected_checks, browser_skipped)
-			VALUES ($1::text::uuid, $2, $3, $4, 'user', $5, $6, $7, $8)`,
-			scan.ID, siteID, scan.URL, scan.Status, scan.RequestedAt, scan.DeadlineAt, scan.ExpectedChecks, scan.BrowserSkipped); err != nil {
-			return &queryError{"insert scan", err}
+		for {
+			insert, err := tx.Exec(ctx, `INSERT INTO scans (id, site_id, url, status, trigger, requested_at, deadline_at, expected_checks, browser_skipped)
+				VALUES ($1::text::uuid, $2, $3, $4, 'user', $5, $6, $7, $8)
+				ON CONFLICT (url_hash) WHERE status IN ('queued', 'running') DO NOTHING`,
+				scan.ID, siteID, scan.URL, scan.Status, scan.RequestedAt, scan.DeadlineAt, scan.ExpectedChecks, scan.BrowserSkipped)
+			if err != nil {
+				return &queryError{"insert scan", err}
+			}
+			if insert.RowsAffected() == 1 {
+				break
+			}
+			accepted, err = readScanSummary(tx.QueryRow(ctx, `SELECT id, url, status, completed_at, browser_skipped
+				FROM scans WHERE url_hash = sitecard_url_hash($1) AND url = $1 AND status IN ('queued', 'running')`, scan.URL))
+			if err == nil {
+				return nil
+			}
+			if !errors.Is(err, ErrScanNotFound) {
+				return &queryError{"find conflicting active scan", err}
+			}
+			// The conflicting scan completed before SELECT took its snapshot.
+			accepted = scan
 		}
 
 		for _, kind := range kinds {
@@ -99,9 +117,45 @@ func (s *Store) CreateScan(ctx context.Context, domain string, scan Scan) error 
 	})
 	var operationErr *queryError
 	if err != nil && !errors.As(err, &operationErr) {
-		return &queryError{"create scan transaction", err}
+		err = &queryError{"create scan transaction", err}
 	}
-	return err
+	if err != nil {
+		return Scan{}, err
+	}
+	return accepted, nil
+}
+
+func (s *Store) GetScanSummary(ctx context.Context, id string) (Scan, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	scan, err := readScanSummary(s.pool.QueryRow(ctx, `SELECT id, url, status, completed_at, browser_skipped
+		FROM scans WHERE id = $1::text::uuid`, id))
+	if err != nil && !errors.Is(err, ErrScanNotFound) {
+		err = &queryError{"get scan summary", err}
+	}
+	return scan, err
+}
+
+func (s *Store) FindCachedScan(ctx context.Context, url string) (Scan, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	scan, err := readScanSummary(s.pool.QueryRow(ctx, `SELECT id, url, status, completed_at, browser_skipped
+		FROM scans WHERE url_hash = sitecard_url_hash($1) AND url = $1 AND status IN ('done', 'partial')
+		AND completed_at > statement_timestamp() - interval '24 hours'
+		ORDER BY completed_at DESC LIMIT 1`, url))
+	if err != nil && !errors.Is(err, ErrScanNotFound) {
+		err = &queryError{"find cached scan", err}
+	}
+	return scan, err
+}
+
+func readScanSummary(row pgx.Row) (Scan, error) {
+	var scan Scan
+	err := row.Scan(&scan.ID, &scan.URL, &scan.Status, &scan.CompletedAt, &scan.BrowserSkipped)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Scan{}, ErrScanNotFound
+	}
+	return scan, err
 }
 
 func (s *Store) GetScan(ctx context.Context, id string) (Scan, error) {

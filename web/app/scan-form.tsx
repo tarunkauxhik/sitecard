@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { type FormEvent, useRef, useState } from "react";
-import { ApiError, NETWORK_MESSAGE, startScan } from "@/lib/api";
+import { ApiError, NETWORK_MESSAGE, scanReportPath, startScan } from "@/lib/api";
 
 export function ScanForm() {
   const router = useRouter();
@@ -21,7 +21,7 @@ export function ScanForm() {
     setBusy(true);
     setError("");
     try {
-      router.push(`/scan/${await startScan(url)}`);
+      router.push(scanReportPath(await startScan(url)));
     } catch (err) {
       setError(err instanceof ApiError ? err.message : NETWORK_MESSAGE);
       setBusy(false);

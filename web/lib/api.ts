@@ -113,17 +113,29 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
   return body;
 }
 
-export async function startScan(url: string): Promise<string> {
-  const body = (await request("/v1/scans", {
+type ScanSubmission = {
+  scan_id: string;
+  status: ScanStatus;
+  cached?: boolean;
+  fresh_denied?: boolean;
+};
+
+export async function startScan(url: string, fresh = false): Promise<ScanSubmission> {
+  return (await request("/v1/scans", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url }),
-  })) as { scan_id: string };
-  return body.scan_id;
+    body: JSON.stringify(fresh ? { url, fresh } : { url }),
+  })) as ScanSubmission;
+}
+
+export function scanReportPath(scan: ScanSubmission): string {
+  const path = `/scan/${encodeURIComponent(scan.scan_id)}`;
+  if (!scan.cached) return path;
+  return path + (scan.fresh_denied ? "?cached=1&fresh_denied=1" : "?cached=1");
 }
 
 export async function getScan(id: string, signal?: AbortSignal): Promise<Scan> {
-  return (await request(`/v1/scans/${encodeURIComponent(id)}`, { cache: "no-store", signal })) as Scan;
+  return (await request(`/v1/scans/${encodeURIComponent(id)}`, { signal })) as Scan;
 }
 
 export function scanEventsURL(id: string): string {

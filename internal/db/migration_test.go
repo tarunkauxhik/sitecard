@@ -3,11 +3,13 @@ package db
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/tarunkauxhik/sitecard/internal/db/migrations"
 )
 
@@ -45,6 +47,11 @@ func TestBrowserChecksMigrationPreservesOldScans(t *testing.T) {
 		INSERT INTO reports (scan_id, scores, score_version)
 			SELECT id, '{"overall":85,"grade":"B","checks":{"headers":85,"dns_tls":null}}', 1 FROM scans`)
 	migrate("00004_browser_checks.sql")
+	exec(`INSERT INTO scans (id, site_id, url, status, trigger, requested_at, deadline_at)
+		SELECT gen_random_uuid(), id, 'https://example.com', 'queued', 'user', now(), now() FROM sites;
+		INSERT INTO scans (id, site_id, url, status, trigger, requested_at, deadline_at)
+		SELECT gen_random_uuid(), id, 'https://example.com', 'running', 'user', now(), now() FROM sites`)
+	migrate("00005_scan_cache.sql")
 	var checks []string
 	var skipped, unchanged bool
 	err = tx.QueryRow(ctx, `SELECT expected_checks, browser_skipped,
@@ -53,5 +60,18 @@ func TestBrowserChecksMigrationPreservesOldScans(t *testing.T) {
 		FROM scans JOIN reports ON scans.id = reports.scan_id`).Scan(&checks, &skipped, &unchanged)
 	if err != nil || !slices.Equal(checks, []string{"headers", "dns_tls", "tech"}) || skipped || !unchanged {
 		t.Fatalf("old scan checks=%v skipped=%t unchanged=%t err=%v", checks, skipped, unchanged, err)
+	}
+	var running, cancelled int
+	err = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE status = 'running'),
+		count(*) FILTER (WHERE status = 'failed' AND completed_at IS NOT NULL AND outbox.topic = 'scan.completed')
+		FROM scans LEFT JOIN outbox ON outbox.key = scans.id::text`).Scan(&running, &cancelled)
+	if err != nil || running != 1 || cancelled != 1 {
+		t.Fatalf("migration left %d running and cancelled %d duplicates, err=%v", running, cancelled, err)
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO scans (id, site_id, url, status, trigger, requested_at, deadline_at)
+		SELECT gen_random_uuid(), id, 'https://example.com', 'queued', 'user', now(), now() FROM sites`)
+	var violation *pgconn.PgError
+	if !errors.As(err, &violation) || violation.ConstraintName != "scans_active_url_idx" {
+		t.Fatalf("active duplicate insert = %v, want scans_active_url_idx violation", err)
 	}
 }

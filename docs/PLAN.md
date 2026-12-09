@@ -185,22 +185,29 @@ sequenceDiagram
   participant B as Browser
   participant A as api
   participant O as outbox relay
+  participant P as Postgres
   participant R as Redis
   participant K as Kafka
   participant W as workers
   participant G as aggregator
   participant AI as ai-reporter
-  B->>A: POST /v1/scans {url}
-  A->>A: normalise, SSRF check, rate limit
-  A->>R: cached? running? (coalescing)
-  A->>A: scan + task outbox rows in one DB transaction
-  A-->>B: 202 {scan_id}; browser opens SSE
+  B->>A: POST /v1/scans {url, fresh?}
+  A->>A: rate limit, normalise, SSRF check
+  A->>R: check fresh quota or cached scan ID
+  A->>P: verify Redis hit or look up recent report
+  alt Report found
+    A-->>B: 200 {scan_id, status, cached: true}
+  else Start or join a scan
+    A->>R: claim in-flight key
+    A->>P: read active scan or insert scan and task outbox rows
+    A-->>B: 202 {scan_id, status}; browser opens SSE
+  end
   O->>K: publish pending tasks → scan.tasks.fast, scan.tasks.browser
   K->>W: consume task, run checks
   W->>K: produce scan.results, then commit offset
   K->>G: consume results
   G->>G: save findings and finalize in Postgres before committing offset
-  G->>R: publish progress (pub/sub)
+  G->>R: update report pointer, release in-flight key, publish progress
   A-->>B: SSE progress events
   G->>O: save scan.completed in outbox (all checks or deadline)
   O->>K: publish scan.completed
@@ -230,7 +237,11 @@ Key rules:
 - **Live progress:** the aggregator sends best-effort Redis notifications after commits. The SSE
   route subscribes before reading its snapshot, sends fresh Postgres state on notifications, and
   checks Postgres every 5 s. It closes after sending the terminal state or at 55 s.
-- **Coalescing:** `SET inflight:{domain} {scan_id} NX EX 60`; a second caller joins the running scan.
+- **Coalescing:** Redis reserves an in-flight key with `SET … NX EX 60`. The API confirms the
+  referenced row in Postgres and retries a missing row for up to 500 ms while the creator commits.
+  Postgres enforces one queued or running scan per URL hash, including during Redis outages.
+  A conflicting insert returns the existing active scan with `coalesced: true`. Only the winning
+  insert writes task outbox rows.
 - **Deadline:** scans have 30 s. Every 5 s, the aggregator takes unlocked queued or running scans
   whose deadline passed more than 2 s ago. It marks them `partial` if any check succeeded or
   `failed` otherwise. The report can show missing checks as unavailable.
@@ -268,7 +279,8 @@ Run the contract examples with `npm ci --prefix contracts` followed by `npm test
 The test-only `@exodus/schemasafe` dependency validates draft 2020-12, including UUID and date-time formats.
 
 **ScanRequest** (`POST /v1/scans` body): `url` string, required, max 2048. The API drops the query
-and fragment during URL normalization.
+and fragment during URL normalization. Optional boolean `fresh` requests a new scan even if a
+recent report exists. It can still join an active scan.
 
 **Task** (topics `scan.tasks.*`):
 
@@ -302,13 +314,19 @@ and fragment during URL normalization.
 | Table | Key columns |
 | --- | --- |
 | `sites` | id, domain (unique), sector, first_seen |
-| `scans` | id, site_id, status, trigger (user/api/bulk), requested_at, completed_at, deadline_at, expected_checks, browser_skipped |
+| `scans` | id, site_id, url, url_hash, status, trigger (user/api/bulk), requested_at, completed_at, deadline_at, expected_checks, browser_skipped |
 | `findings` | scan_id (FK to scans) + check (unique), status, payload JSONB (findings and error), duration_ms, received_at |
 | `reports` | scan_id, scores JSONB, ai_report JSONB, model, prompt_version, findings_hash, score_version |
 | `outbox` | id, topic, key, payload, created_at, published_at |
 | `api_keys` | id, user_id, hashed_key, created_at, revoked_at |
 
 `scans (site_id, requested_at DESC)` supports finding recent scans for a site.
+Migration 00005 stores the SHA-256 of the normalized URL in `url_hash`. Postgres indexes active
+scans by this hash and successful completions by `(url_hash, completed_at DESC)`. Queries compare
+the hash and full URL. Fixed-width hashes also support normalized paths that are too large for a
+Postgres B-tree entry. If older API versions left duplicate active rows, the migration keeps a
+running scan first, then the earliest request, and closes the others as failed with completion
+events. Their IDs and findings remain available.
 
 ### Caching
 
@@ -316,10 +334,26 @@ and fragment during URL normalization.
 | --- | --- | --- | --- |
 | Vercel | rendered report pages | revalidate on rescan | zero VM load for page views |
 | Cloudflare | `GET /v1/reports/:domain` | 5 min, purge on rescan | viral links never reach the VM |
-| Redis report cache | latest report per domain | 24 h, overwrite on completion | repeat scans cost nothing |
-| Redis in-flight key | running scan per domain | 60 s or delete on completion | coalescing |
-| In-memory Bloom filter (api) | "scanned in last 24 h?" | rebuilt daily | skip lookups for unseen domains |
+| Redis report cache | `cache:url:<sha256(url)>` → scan ID | 24 h, set after a done or partial scan commits | reuse recent reports |
+| Postgres report cache | latest done or partial scan for the normalized URL | completion less than 24 h ago | fallback on an empty, invalid, or unavailable Redis entry |
+| Redis in-flight key | `inflight:url:<sha256(url)>` → scan ID | 60 s, or release on completion or a failed create | find an active scan quickly |
+| Redis fresh quota | `fresh:url:<sha256(url)>` | 10 min from the first allowed fresh request | limit repeat scans |
 | AI report cache | fix list by findings hash | until prompt version changes | same findings → no new LLM call |
+
+When the fresh quota is spent or Redis is unavailable, the API uses the regular cache and
+coalescing flow and returns `fresh_denied: true`. A cache hit returns the existing ID with HTTP 200
+and `cached: true` without creating a scan. Failed scans are ineligible. The aggregator releases
+the in-flight key after any terminal status, and the API releases its claim if creation fails.
+Both use an atomic compare-and-delete so an older request cannot remove a newer claim.
+GET responses for finished scans use `Cache-Control: public, max-age=60`. Queued and running
+responses use `Cache-Control: no-store`. The web report shows the cached completion age and offers
+“Scan again”. Coalesced submissions open the usual live report.
+
+We skipped the Bloom filter. On local Windows with Docker Postgres and Redis,
+`BenchmarkCachedScanLookup` averaged 1.11–1.13 ms for a Redis miss plus an indexed Postgres miss,
+0.60–0.66 ms for a Postgres hit, and 1.16–1.65 ms for a Redis hit verified by primary key.
+The miss cost is small compared with the 150 ms cached-response target. A per-instance filter
+would add rebuilds and synchronization with completed scans.
 
 ### Failure handling
 - Timeouts are 10 s per fast check, 25 s for Lighthouse, and 30 s per scan. A scan with a
@@ -409,7 +443,7 @@ on recovery. The API uses go-redis/v9 for authenticated connections and atomic s
 | Go rejects chains browsers repair | "chain incomplete" = warning, "invalid" = critical |
 | SPAs look empty to plain fetch | merge fast + browser results; mark low confidence |
 | Tech false positives | show evidence + confidence |
-| Stale cache after a fix | "scanned 3 h ago" + Rescan (1/min/domain) |
+| Stale cache after a fix | Show the report age and offer “Scan again” once per 10 minutes per normalized URL |
 | Coalescing lock expires / stale lock | DB status is the truth; lock TTL = deadline + margin |
 | Late result after deadline | store, don't change grade, mark "late" |
 | Poison message blocks a partition | in-process retries, then DLQ + commit |
@@ -486,6 +520,10 @@ LLM tokens/cost/fallbacks; JSON logs with `scan_id` + `trace_id`. Alerts to Tele
 | AI evals | coverage, grounding | eval script |
 | Load / chaos | 20 concurrent scans; 500 rps cached; 200 same-site scans → 1 scan; kill workers | k6, `docker kill` |
 
+The scan submission integration test runs 50 concurrent POSTs against real Postgres with Redis
+enabled and repeats them with Redis disabled. Each run expects one scan and one fast-task outbox
+row. The browser smoke check submits one URL in 20 tabs and then requests the finished report again.
+
 ---
 
 ## 11. Build steps (no dates; ship each as fast as possible)
@@ -498,7 +536,7 @@ LLM tokens/cost/fallbacks; JSON logs with `scan_id` + `trace_id`. Alerts to Tele
 - **Step 2 – More checks, live progress:** DNS/TLS + tech checks, scoring v1, SSE progress, full SSRF
   test table, rate limiting with real client IP.
 - **Step 3 – Slow path + caching:** worker-browser behind egress proxy, queue position, deadlines,
-  partial reports, browser retries and DLQ handling, bot-protection detection, report cache, coalescing, Bloom filter.
+  partial reports, browser retries and DLQ handling, bot-protection detection, report cache, coalescing.
 - **Step 4 – AI + real UI:** ai-reporter with guardrails + evals, landing + report pages to the design
   rules, responsive, history.
 - **Step 5 – Hardening:** tracing, dashboards, alerts, k6 + chaos numbers, API keys + docs, backups.

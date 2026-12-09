@@ -23,12 +23,20 @@ type fakeStore struct {
 	get    func(context.Context, string) (db.Scan, error)
 }
 
-func (f fakeStore) CreateScan(ctx context.Context, domain string, scan db.Scan) error {
-	return f.create(ctx, domain, scan)
+func (f fakeStore) CreateScan(ctx context.Context, domain string, scan db.Scan) (db.Scan, error) {
+	return scan, f.create(ctx, domain, scan)
 }
 
 func (f fakeStore) GetScan(ctx context.Context, id string) (db.Scan, error) {
 	return f.get(ctx, id)
+}
+
+func (f fakeStore) GetScanSummary(ctx context.Context, id string) (db.Scan, error) {
+	return f.GetScan(ctx, id)
+}
+
+func (f fakeStore) FindCachedScan(context.Context, string) (db.Scan, error) {
+	return db.Scan{}, db.ErrScanNotFound
 }
 
 type resolverFunc func(context.Context, string, string) ([]netip.Addr, error)
@@ -116,6 +124,8 @@ func TestPostScan(t *testing.T) {
 		{"oversized chunked", "application/json", acceptedURL + strings.Repeat(" ", 4096), 413, "body_too_large", true},
 		{"malformed", "application/json", `{`, 400, "invalid_json", false},
 		{"unknown field", "application/json", `{"url":"example.com","typo":1}`, 400, "invalid_json", false},
+		{"invalid fresh type", "application/json", `{"url":"example.com","fresh":"true"}`, 400, "invalid_json", false},
+		{"null fresh", "application/json", `{"url":"example.com","fresh":null}`, 400, "invalid_json", false},
 		{"wrong case field", "application/json", `{"URL":"example.com"}`, 400, "invalid_json", false},
 		{"trailing value", "application/json", acceptedURL + ` {}`, 400, "invalid_json", false},
 		{"missing URL", "application/json", `{}`, 400, "invalid_url", false},
@@ -175,7 +185,7 @@ func TestPostScan(t *testing.T) {
 			}
 			req.Header.Set("Content-Type", tc.mediaType)
 			rec := httptest.NewRecorder()
-			NewRouter(store, guard, logger, nil, nil, false, nil, false).ServeHTTP(rec, req)
+			NewRouter(store, guard, logger, nil, nil, false, nil, false, nil).ServeHTTP(rec, req)
 
 			checkJSONResponse(t, rec, tc.want, tc.code)
 			switch tc.want {
@@ -217,7 +227,7 @@ func TestPostScanCancelsSlowStore(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/scans", strings.NewReader(`{"url":"example.com"}`)).WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	NewRouter(store, guard, slog.New(slog.NewJSONHandler(io.Discard, nil)), nil, nil, false, nil, false).ServeHTTP(rec, req)
+	NewRouter(store, guard, slog.New(slog.NewJSONHandler(io.Discard, nil)), nil, nil, false, nil, false, nil).ServeHTTP(rec, req)
 	checkJSONResponse(t, rec, 503, "unavailable")
 }
 
@@ -234,6 +244,8 @@ func TestGetScan(t *testing.T) {
 		score          string
 	}{
 		{"queued", id, "", 200, nil, nil, "null"},
+		{"running", id, "", 200, nil, nil, "null"},
+		{"partial", id, "", 200, nil, &completed, "null"},
 		{"done", id, "", 200, nil, &completed, `{"checks":{"dns_tls":null,"headers":85},"grade":"B","overall":85,"version":1}`},
 		{"failed", id, "", 200, nil, &completed, `{"checks":{"dns_tls":null,"headers":null},"grade":null,"overall":null,"version":1}`},
 		{"bad UUID", "not-a-uuid", "invalid_scan_id", 400, nil, nil, ""},
@@ -266,12 +278,19 @@ func TestGetScan(t *testing.T) {
 			}
 			var logs strings.Builder
 			rec := httptest.NewRecorder()
-			NewRouter(store, nil, slog.New(slog.NewJSONHandler(&logs, nil)), nil, nil, false, nil, false).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/scans/"+tc.id, nil))
+			NewRouter(store, nil, slog.New(slog.NewJSONHandler(&logs, nil)), nil, nil, false, nil, false, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/scans/"+tc.id, nil))
 			checkJSONResponse(t, rec, tc.want, tc.code)
 			if tc.code == "unavailable" && (!strings.Contains(logs.String(), `"scan_id":"`+id+`"`) || strings.Contains(rec.Body.String(), internalError)) {
 				t.Fatalf("body = %s, logs = %s", rec.Body, &logs)
 			}
 			if tc.want == http.StatusOK {
+				wantCache := "no-store"
+				if tc.completed != nil {
+					wantCache = "public, max-age=60"
+				}
+				if got := rec.Header().Get("Cache-Control"); got != wantCache {
+					t.Fatalf("Cache-Control = %q, want %q", got, wantCache)
+				}
 				want := map[string]any{"scan_id": id, "url": "https://example.com", "status": tc.name, "requested_at": requested.Format(time.RFC3339), "completed_at": nil}
 				if tc.completed != nil {
 					want["completed_at"] = tc.completed.Format(time.RFC3339)
@@ -311,7 +330,7 @@ func TestGetScan(t *testing.T) {
 	}
 }
 
-func checkJSONResponse(t *testing.T, rec *httptest.ResponseRecorder, status int, code string) {
+func checkJSONResponse(t testing.TB, rec *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	if rec.Code != status || rec.Header().Get("Content-Type") != "application/json" {
 		t.Fatalf("response = %d %s %s, want %d JSON", rec.Code, rec.Header().Get("Content-Type"), rec.Body, status)
