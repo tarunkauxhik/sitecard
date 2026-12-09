@@ -8,7 +8,7 @@ const STREAM_LIMIT_MS = 55_000;
 export function watchScan(
   id: string,
   onScan: (scan: Scan) => void,
-  onError: (message: string) => void,
+  onError: (error: ApiError) => void,
   onTimeout: () => void,
 ): () => void {
   const pollController = new AbortController();
@@ -62,8 +62,8 @@ export function watchScan(
       if (active) accept(scan);
     } catch (error) {
       if (!active) return;
-      onError(error instanceof ApiError ? error.message : NETWORK_MESSAGE);
-      if (error instanceof ApiError && (error.code === "not_found" || error.code === "invalid_scan_id")) {
+      onError(error instanceof ApiError ? error : new ApiError("network", NETWORK_MESSAGE));
+      if (error instanceof ApiError && ["not_found", "invalid_scan_id", "http_404"].includes(error.code)) {
         stop();
       }
     }
@@ -82,6 +82,7 @@ export function watchScan(
       } catch {
         return;
       }
+      if (!scan || !Array.isArray(scan.checks)) return;
       received = true;
       failures = 0;
       accept(scan);

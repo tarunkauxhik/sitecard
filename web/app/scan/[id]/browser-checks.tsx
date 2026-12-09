@@ -11,16 +11,16 @@ export function ScreenshotSection({ check, url }: { check?: CheckResult; url: st
   if (!payload || !BASE64.test(payload) || !URL.canParse(url)) return null;
 
   return (
-    <section aria-labelledby="check-screenshot" className="mt-8 border-t border-ink pt-4">
-      <h2 id="check-screenshot" className="text-xl font-semibold">Screenshot</h2>
+    <section aria-labelledby="check-screenshot" className="mt-10">
+      <h2 id="check-screenshot" className="text-section font-semibold tracking-tight">Screenshot</h2>
       {/* The scan already supplies an encoded JPEG and the browser can render it directly. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img id={findingAnchor("screenshot", "screenshot.jpeg")} src={src}
-        alt={`Screenshot of ${new URL(url).hostname}`} className="mt-4 h-auto max-w-full border border-rule" />
+      <img id={findingAnchor("screenshot", "screenshot.jpeg")} src={src} loading="lazy" decoding="async"
+        alt={`Screenshot of ${new URL(url).hostname}`} className="mt-4 aspect-[4/5] w-full max-w-80 bg-surface object-contain" />
     </section>
   );
 }
 
 export function BrowserSkipped({ skipped }: { skipped?: boolean }) {
-  return skipped ? <p className="text-sm text-muted">Performance check skipped: the scanner is busy. Try again later.</p> : null;
+  return skipped ? <p className="mt-3 text-meta text-muted">The browser scanner was busy. Scan again later to check performance.</p> : null;
 }

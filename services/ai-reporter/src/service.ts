@@ -1,6 +1,6 @@
 import { CallUnavailable } from './llm.ts';
 import type { ChatClient } from './llm.ts';
-import { cacheKey, fallbackReport } from './report.ts';
+import { cacheKey, fallbackReport, prioritySummary } from './report.ts';
 import type { Finding, Report } from './report.ts';
 import type { Completion } from './consumer.ts';
 
@@ -35,6 +35,9 @@ export function createReporter({ chat, admit, cache, log, now = Date.now }: Repo
     let metrics: Awaited<ReturnType<ChatClient['generateReport']>>['metrics'] | undefined;
     let filledReport: Report | undefined;
     const finish = (report: Report, source: ReportRecord['source']): ReportRecord => {
+      if (!findings.some(({ severity }) => severity === 'critical')) {
+        report = { ...report, summary: prioritySummary(findings, report.fixes) };
+      }
       log?.({ source, latency_ms: Math.round(performance.now() - started), prompt_bytes: metrics?.promptBytes,
         response_bytes: metrics?.responseBytes, input_tokens: metrics?.inputTokens, output_tokens: metrics?.outputTokens,
         attempts: metrics?.attempts ?? 0, attempt_failures: metrics?.attemptFailures ?? [],

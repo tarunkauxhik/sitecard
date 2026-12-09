@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { Pool } from 'pg';
 import { createClient } from 'redis';
 import { reserveCall } from '../src/redis.ts';
+import { PROMPT_VERSION } from '../src/report.ts';
 import { reportStore } from '../src/storage.ts';
 import type { ReportRecord } from '../src/service.ts';
 
@@ -36,7 +37,7 @@ test('concurrent writes preserve the first AI report and do not change scores', 
     assert.deepEqual(first.ai_report.fixes, record.report.fixes);
     assert.equal(first.ai_source, 'fallback');
     assert.equal(first.model, null);
-    assert.equal(first.prompt_version, 3);
+    assert.equal(first.prompt_version, PROMPT_VERSION);
     assert.ok(first.ai_created_at instanceof Date);
     assert.deepEqual(first.scores, { original: true });
     assert.deepEqual(await store.load(id), { ready: true, findings: [] });

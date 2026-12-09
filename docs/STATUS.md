@@ -181,6 +181,11 @@ Done:
   the result. Main pushes run the full suite. Buildx uses a GHCR cache and the two isolation
   matrices load prebuilt images on x64 and ARM64. Only the main image job writes to GHCR.
 
+- Step 4 task 5 redesigns the landing and scan report on `feat/ui`. [DESIGN.md](DESIGN.md) records
+  the inspection-card rules and the real `example.com` sample. The report shows expected checks
+  as they return, an issued grade with its report ID, a share link, and evidence with passing
+  findings collapsed. The routes keep the existing content security policy and rendering checks.
+
 Next:
 
 1. Run `npm run eval -- --check` from `services/ai-reporter` with the configured model. Review
@@ -366,3 +371,24 @@ Verification (2026-12-09), `fix/ai-prod-tokens`. `task lint` (including reporter
 `task test` with local Postgres, Kafka and Redis passed. All 80 reporter tests ran. The mock eval
 passed all 30 fixtures and met the pass bar. Next, run `npm run eval -- --check` from
 `services/ai-reporter` against the configured endpoint.
+
+Verification (2026-12-10), `feat/ui`. `task test` passed with disposable Postgres and local Kafka
+and Redis (69 web tests). `task lint` and the web production build passed. Lighthouse 13.7.0 on
+the local production `/` scored 100 in Performance, Accessibility, Best Practices, and SEO in
+both themes. LCP was 0.77 s in light mode and 0.76 s in dark mode, with zero CLS and 149,976 bytes
+of initial JavaScript transferred in each. Next, review the branch and verify telemetry on a Vercel
+deployment with platform system environment variables exposed.
+
+Landing visual follow-up (2026-12-10), `feat/ui`. Chrome confirmed the shared content edges and
+10px example hint gap in dark desktop mode, a 250px sample screenshot, and no overflow at 320px.
+The “How it works” header link stays hidden until `/how-it-works` ships in part 2. `task test`,
+`task lint`, and the production build passed. Lighthouse on the final build scored 100 in all
+four categories in both themes, with zero layout shift and 149,966 bytes of initial JavaScript.
+
+Report visual follow-up (2026-12-10), `feat/ui`. Copy link sits below the placard and its polite
+confirmation clears after two seconds. One status line shows live progress or the scored findings,
+and the cache notice uses muted text with a text-style rescan button. Prompt version 4 makes
+warning-only reports lead with the first ranked fix, including standard and gap-filled reports.
+`task test` (73 web and 81 reporter tests), `task lint`, the production build, and the 30-fixture
+mock eval passed. Chrome verified the report at 320px and confirmed the Next.js indicator was
+absent from both production routes.

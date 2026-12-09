@@ -15,7 +15,7 @@ function PlainText({ text }: { text: string }) {
         url.username || url.password || candidate.includes("\\") || candidate.split("/")[2]?.includes("@")) return part;
     return (
       <Fragment key={index}>
-        <a href={url.href} className="underline underline-offset-4">{candidate}</a>
+        <a href={url.href} className="site-link wrap-anywhere">{candidate}</a>
         {part.slice(candidate.length)}
       </Fragment>
     );
@@ -32,12 +32,24 @@ export function RecommendedFixes({ scan }: { scan: Scan }) {
   }, [deadline]);
 
   if (!scan.ai) {
-    return deadline !== undefined && deadline !== expired
-      ? <p role="status" className="mt-4 text-sm text-muted">Writing recommendations…</p>
-      : null;
+    return (
+      <section aria-labelledby="recommended-fixes" className="mt-10">
+        <h2 id="recommended-fixes" className="text-section font-semibold tracking-tight">Fix these first</h2>
+        <p role="status" className="mt-2 text-muted">
+          {deadline !== undefined && deadline !== expired
+            ? "Writing recommendations…"
+            : "Recommendations aren’t available. Review the findings below."}
+        </p>
+      </section>
+    );
   }
 
   const { summary, fixes, source } = scan.ai;
+  const firstFix = fixes[0]?.title;
+  // Older stored reports can still have the previous recommendation opening.
+  const lead = /^(?:there (?:are|were) )?no critical\b/i.test(summary.trimStart())
+    ? firstFix?.replace(/([^.!?…])$/, "$1.") ?? "The findings show no priority fix."
+    : summary;
   const anchors = new Map<string, string>();
   for (const { check, findings } of scan.checks) {
     for (const { id, severity } of findings ?? []) {
@@ -45,31 +57,31 @@ export function RecommendedFixes({ scan }: { scan: Scan }) {
     }
   }
   return (
-    <section aria-labelledby="recommended-fixes" className="mt-6 border-t border-ink pt-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h2 id="recommended-fixes" className="text-xl font-semibold text-balance">Recommended fixes</h2>
-        <p className="text-sm text-muted">
+    <section aria-labelledby="recommended-fixes" className="mt-10">
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+        <h2 id="recommended-fixes" className="text-section font-semibold tracking-tight">Fix these first</h2>
+        <p className="text-meta text-muted">
           {source === "fallback" ? "Standard recommendations" : "AI-generated, check before applying"}
         </p>
       </div>
-      <p className="mt-2 break-words text-pretty"><PlainText text={summary} /></p>
+      <p className="mt-2 max-w-[65ch] text-pretty wrap-anywhere"><PlainText text={lead} /></p>
       {fixes.length > 0 && (
-        <ol className="mt-3 divide-y divide-rule border-y border-rule">
+        <ol className="mt-5 list-decimal space-y-5 pl-7 marker:font-extrabold marker:text-ink">
           {fixes.map((fix) => {
             const anchor = anchors.get(fix.finding_id);
             return (
-              <li key={fix.finding_id} className="py-3">
+              <li key={fix.finding_id} className="pl-2">
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                  <h3 className="font-semibold break-words"><PlainText text={fix.title} /></h3>
-                  <span className="border border-rule px-2 py-0.5 font-mono text-xs text-muted">
+                  <h3 className="text-label font-semibold tracking-tight wrap-anywhere"><PlainText text={fix.title} /></h3>
+                  <span className="text-meta text-muted">
                     {EFFORT_LABELS[fix.effort]}
                   </span>
                 </div>
-                <p className="mt-1 break-words text-pretty text-muted"><PlainText text={fix.why} /></p>
-                <p className="mt-1 break-words text-pretty"><PlainText text={fix.how} /></p>
+                <p className="mt-1 max-w-[65ch] text-pretty text-muted wrap-anywhere"><PlainText text={fix.why} /></p>
+                <p className="mt-1 max-w-[65ch] text-pretty wrap-anywhere"><PlainText text={fix.how} /></p>
                 {anchor && (
                   <a href={"#" + encodeURIComponent(anchor)} aria-label={"View finding for " + fix.title}
-                    className="inline-flex min-h-11 items-center text-sm underline underline-offset-4">
+                    className="site-link inline-flex min-h-11 items-center text-meta">
                     View finding
                   </a>
                 )}

@@ -2,6 +2,10 @@ import type { Finding, Severity } from "./api";
 
 export const SEVERITIES: readonly Severity[] = ["critical", "warning", "info", "pass"];
 
+export const CHECK_NAMES: Readonly<Record<string, string>> = {
+  headers: "Security headers", dns_tls: "SSL & DNS", tech: "Tech stack", perf: "Performance", screenshot: "Screenshot",
+};
+
 export function findingAnchor(check: string, id: string): string {
   return "finding-" + check + "-" + id;
 }

@@ -28,7 +28,7 @@ describe("browser checks", () => {
 
   it("shows the busy message only for a skipped scan", () => {
     expect(renderToStaticMarkup(createElement(BrowserSkipped, { skipped: true })))
-      .toContain("Performance check skipped: the scanner is busy. Try again later.");
+      .toContain("The browser scanner was busy. Scan again later to check performance.");
     expect(renderToStaticMarkup(createElement(BrowserSkipped, { skipped: false }))).toBe("");
   });
 });

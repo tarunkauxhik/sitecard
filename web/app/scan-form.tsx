@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, type MouseEvent, useRef, useState } from "react";
 import { ApiError, NETWORK_MESSAGE, scanReportPath, startScan } from "@/lib/api";
 
 export function ScanForm() {
@@ -9,6 +9,14 @@ export function ScanForm() {
   const input = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  function fillExample(event: MouseEvent<HTMLButtonElement>) {
+    const field = input.current;
+    if (!field) return;
+    field.value = event.currentTarget.value;
+    field.focus();
+    setError("");
+  }
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -30,37 +38,45 @@ export function ScanForm() {
   }
 
   return (
-    <form onSubmit={onSubmit} noValidate className="mt-8">
-      <label htmlFor="url" className="block font-medium">
+    <form onSubmit={onSubmit} noValidate className="mt-6 w-full max-w-[38rem]">
+      <label htmlFor="url" className="block font-semibold">
         Website address
       </label>
-      <div className="mt-2 flex flex-col gap-3 sm:flex-row">
-        {/* type="url" would reject "github.com" without a scheme; the api accepts it. */}
-        <input
-          ref={input}
-          id="url"
-          name="url"
-          type="text"
-          inputMode="url"
-          autoComplete="url"
-          autoCapitalize="none"
-          spellCheck={false}
-          placeholder="example.com"
-          aria-invalid={error ? true : undefined}
-          aria-describedby="url-error"
-          className="min-h-11 flex-1 rounded-none border border-ink bg-paper px-3 font-mono text-base placeholder:text-muted"
-        />
+      <div className="mt-2 grid gap-x-3 min-[34rem]:grid-cols-[minmax(0,1fr)_auto]">
+        <div className="min-w-0">
+          {/* type="url" would reject "github.com" without a scheme; the api accepts it. */}
+          <input
+            ref={input}
+            id="url"
+            name="url"
+            type="text"
+            inputMode="url"
+            autoComplete="url"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder="example.com"
+            aria-invalid={error ? true : undefined}
+            aria-describedby="url-error"
+            className="min-h-11 w-full rounded-[6px] border border-muted px-3 text-base placeholder:text-muted"
+          />
+          <p id="url-error" aria-live="polite" className="mt-2 text-meta text-critical empty:sr-only">
+            {error}
+          </p>
+          <div className="mt-2 flex flex-wrap items-start gap-x-2 text-meta leading-5 text-muted">
+            <span>Try</span>
+            <button type="button" value="example.com" className="example-host" disabled={busy} onClick={fillExample}>example.com</button>
+            <span>or</span>
+            <button type="button" value="github.com" className="example-host" disabled={busy} onClick={fillExample}>github.com</button>
+          </div>
+        </div>
         <button
           type="submit"
           disabled={busy}
-          className="min-h-11 cursor-pointer bg-accent px-6 font-semibold text-on-accent disabled:cursor-not-allowed disabled:opacity-60"
+          className="primary-button min-w-28 self-start disabled:cursor-wait"
         >
-          {busy ? "Starting…" : "Scan"}
+          {busy ? "Scanning…" : "Scan site"}
         </button>
       </div>
-      <p id="url-error" aria-live="polite" className="mt-2 min-h-6 text-critical">
-        {error}
-      </p>
     </form>
   );
 }

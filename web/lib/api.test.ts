@@ -4,9 +4,9 @@ import { ApiError, type CheckResult, NETWORK_MESSAGE, type Scan, type ScanStatus
 const body = (code: string, message: string) => ({ error: { code, message } });
 
 describe("errorMessage", () => {
-  it("adds a hint to the api message for invalid_url", () => {
+  it("shows a specific next action for invalid_url", () => {
     expect(errorMessage(400, body("invalid_url", "The URL is invalid or unsupported."))).toBe(
-      "The URL is invalid or unsupported. Enter a public website address, like example.com.",
+      "Enter a public website address, like example.com.",
     );
   });
 
