@@ -82,7 +82,7 @@ test('requests a strict schema, remembers each downgrade, and meters every mode'
   assert.deepEqual(strict, { type: 'json_schema', json_schema: { name: 'sitecard_report', strict: true, schema: {
     type: 'object', additionalProperties: false, required: ['summary', 'fixes'], properties: {
       summary: { type: 'string', minLength: 1, maxLength: 200 },
-      fixes: { type: 'array', maxItems: 8, items: { type: 'object', additionalProperties: false,
+      fixes: { type: 'array', maxItems: 5, items: { type: 'object', additionalProperties: false,
         required: ['finding_id', 'title', 'why', 'how', 'effort'], properties: {
           finding_id: { type: 'string', minLength: 1, maxLength: 160 },
           title: { type: 'string', minLength: 1, maxLength: 160 },

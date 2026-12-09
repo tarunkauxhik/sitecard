@@ -36,7 +36,7 @@ test('concurrent writes preserve the first AI report and do not change scores', 
     assert.deepEqual(first.ai_report.fixes, record.report.fixes);
     assert.equal(first.ai_source, 'fallback');
     assert.equal(first.model, null);
-    assert.equal(first.prompt_version, 2);
+    assert.equal(first.prompt_version, 3);
     assert.ok(first.ai_created_at instanceof Date);
     assert.deepEqual(first.scores, { original: true });
     assert.deepEqual(await store.load(id), { ready: true, findings: [] });

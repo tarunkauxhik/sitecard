@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fallbackReport } from '../src/report.ts';
+import { fallbackReport, maxModelFixes } from '../src/report.ts';
 import type { Finding } from '../src/report.ts';
 
 export interface MockRequest {
@@ -23,7 +23,10 @@ export interface MockReply {
 
 export type MockHandler = (request: MockRequest) => MockReply | Promise<MockReply>;
 
-const answer: MockHandler = ({ findings }) => ({ content: JSON.stringify(fallbackReport(findings)) });
+const answer: MockHandler = ({ findings }) => {
+  const { summary, fixes } = fallbackReport(findings);
+  return { content: JSON.stringify({ summary, fixes: fixes.slice(0, maxModelFixes) }) };
+};
 
 export async function startMockEndpoint(handler: MockHandler = answer) {
   const server = createServer(async (request, response) => {
