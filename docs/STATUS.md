@@ -1,8 +1,8 @@
 # Status
 
 Steps 0 through 2 are complete. Step 3 task 4 runs the browser stack in production on
-`feat/browser-prod`, with `BROWSER_SCANS_ENABLED` still off. Step 3 task 5 adds report caching and
-request coalescing on `feat/cache-coalesce`. See `PLAN.md` section 11.
+`feat/browser-prod`, with `BROWSER_SCANS_ENABLED` still off. Step 3 task 6 adds bot-protection
+detection and corrects browser quota accounting on `feat/bot-detection`. See `PLAN.md` section 11.
 
 The Step 0 API is live at `https://api.viratkohli.tech/healthz` and returns `ok`.
 
@@ -125,11 +125,16 @@ Done:
   every 10 minutes. The aggregator updates the cache and releases in-flight keys after completion.
   The web report displays the cached completion age and offers “Scan again”.
 
+- Step 3 task 6 detects vendor challenge pages in the fast and browser workers, flags the
+  affected checks, and shows one vendor notice on the report. Scoring excludes the flagged checks
+  and still uses an available DNS/TLS score. Cached and coalesced submissions spend no browser
+  quota. The API refunds slots reserved for inserts that fail or lose a race.
+
 Next:
 
 1. Run stage A of the browser rollout from `PLAYBOOK.md` section 6 on the VM, then stage B, and
    verify that a real scan shows Performance and the screenshot.
-2. Pick the next Step 3 task from `PLAN.md` section 11 (queue position or bot-protection detection).
+2. Implement queue position from `PLAN.md` section 11.
 3. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
    `PLAYBOOK.md` section 6, VM setup step 9.
 4. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
@@ -213,3 +218,9 @@ partial report. “Scan again” created a new scan and a second request showed 
 held the completed scan ID with a 24-hour TTL and had released the in-flight key. The final migration
 was verified in isolated Postgres. The existing local development and test databases still have
 the preliminary version of migration 00005 applied and need reconciliation before use with this branch.
+
+Verification (2026-12-09), `feat/bot-detection`. `task test`, `task lint`, and the web production
+build passed. The Go tests ran with isolated Postgres and local Redis and Kafka. With and without
+Redis coalescing, 50 concurrent submissions produced one scan, one browser slot spent, and one
+task per worker. Headless Chrome with Lighthouse flagged a Cloudflare fixture and left a plain
+403 unflagged.

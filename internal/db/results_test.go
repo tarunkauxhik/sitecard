@@ -109,6 +109,27 @@ func TestRecordResultPostgres(t *testing.T) {
 	}
 }
 
+func TestBotProtectionResultPostgres(t *testing.T) {
+	store, ctx := openTestStore(t)
+	scan := createResultTestScan(t, ctx, store, time.Minute)
+	if _, err := store.pool.Exec(ctx, `UPDATE scans SET expected_checks = '{headers,dns_tls}' WHERE id = $1::text::uuid`, scan.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []CheckResult{
+		{Check: "headers", Status: "ok", BlockedByBotProtection: true, Findings: json.RawMessage(`[{"id":"bot_protection.blocked","severity":"warning","title":"Bot protection blocked the scan (Cloudflare)","evidence":"Cloudflare"}]`)},
+		{Check: "dns_tls", Status: "ok", Findings: json.RawMessage(`[]`)},
+	} {
+		if saved, _, err := store.RecordResult(ctx, scan.ID, check); err != nil || !saved {
+			t.Fatalf("record %s: saved=%v, err=%v", check.Check, saved, err)
+		}
+	}
+	got := assertScanOutcome(t, ctx, store, scan.ID, "done", 2)
+	if got.Checks[0].BlockedByBotProtection || !got.Checks[1].BlockedByBotProtection {
+		t.Fatalf("unexpected flags: %+v", got.Checks)
+	}
+	assertReport(t, ctx, store, scan.ID, `{"overall":100,"grade":"A","checks":{"headers":null,"dns_tls":100}}`)
+}
+
 func TestSweepExpiredPostgres(t *testing.T) {
 	store, ctx := openTestStore(t)
 	queued := createResultTestScan(t, ctx, store, -time.Minute)

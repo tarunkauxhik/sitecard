@@ -24,7 +24,7 @@ func NewRouter(store ScanStore, guard *netguard.Guard, logger *slog.Logger, allo
 	}
 	scans := scanHandler{store: store, guard: guard, logger: logger, cache: cache}
 	if browserScansEnabled {
-		scans.allowBrowser = limits.AllowBrowser
+		scans.reserveBrowser = limits.ReserveBrowser
 	}
 	cors := func(h http.HandlerFunc) http.HandlerFunc { return withCORS(allowedOrigins, h) }
 	mux := http.NewServeMux()

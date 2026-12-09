@@ -71,6 +71,24 @@ func TestCalculatePerformance(t *testing.T) {
 	}
 }
 
+func TestBotProtectionLeavesOnlyIndependentScores(t *testing.T) {
+	headers := result("headers", "ok", "critical")
+	headers.BlockedByBotProtection = true
+	perf := CheckResult{Check: "perf", Status: "ok", BlockedByBotProtection: true, Findings: []Finding{
+		{ID: "perf.score", Severity: "critical", Evidence: json.RawMessage(`"20/100"`)},
+	}}
+	dns := result("dns_tls", "ok")
+	checks := []CheckResult{headers, perf, dns}
+	if scores := Calculate(checks); scores.Grade == nil || *scores.Grade != "A" || scores.Checks.Headers != nil ||
+		scores.Checks.Perf != nil || scores.Checks.DNSTLS == nil || *scores.Checks.DNSTLS != 100 {
+		t.Fatalf("DNS/TLS should be the only score: %+v", scores)
+	}
+	checks[2].Status = "failed"
+	if scores := Calculate(checks); scores.Grade != nil || scores.Overall != nil {
+		t.Fatalf("expected no grade: %+v", scores)
+	}
+}
+
 func result(check, status string, severities ...string) CheckResult {
 	result := CheckResult{Check: check, Status: status}
 	for _, severity := range severities {

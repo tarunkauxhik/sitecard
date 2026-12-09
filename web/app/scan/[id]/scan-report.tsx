@@ -7,6 +7,7 @@ import { ApiError, type CheckResult, FINAL_STATUSES, getScan, NETWORK_MESSAGE, r
 import { evidenceText, groupFindings, groupTechFindings } from "@/lib/findings";
 import { watchScan } from "@/lib/scan-progress";
 import { BrowserSkipped, ScreenshotSection } from "./browser-checks";
+import { BotProtectionNotice } from "./bot-protection";
 import { CachedReportBanner } from "./cached-report";
 import { SCORED_CHECK_NAMES, ScoreSummary } from "./score-summary";
 
@@ -14,7 +15,7 @@ const STATUS_TEXT: Record<ScanStatus, string> = {
   queued: "Queued. Waiting for a worker.",
   running: "Running.",
   done: "Done. All checks finished.",
-  partial: "Partial. Some checks did not finish in time.",
+  partial: "Partial. Some checks could not finish.",
   failed: "Failed. No check finished.",
 };
 
@@ -94,6 +95,7 @@ export function ScanReport({ id, cached, freshDenied }: { id: string; cached: bo
       {refreshError && <p role="alert" className="text-critical">{refreshError}</p>}
 
       <div aria-live="polite" className="mt-4 space-y-2">
+        {scan && <BotProtectionNotice checks={scan.checks} />}
         {scan && (scan.score || isFinal) && <ScoreSummary score={scan.score} checks={scan.checks} />}
         {scan && (
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 border-y border-rule py-3 text-sm">
@@ -141,7 +143,7 @@ export function ScanReport({ id, cached, freshDenied }: { id: string; cached: bo
 }
 
 function observedPerformance(check?: CheckResult): number | null {
-  if (check?.status !== "ok") return null;
+  if (check?.status !== "ok" || check.blocked_by_bot_protection) return null;
   const evidence = check.findings?.find(({ id }) => id === "perf.score")?.evidence;
   const match = typeof evidence === "string" ? /^(100|[1-9]?[0-9])\/100(?![\s\S])/.exec(evidence) : null;
   return match ? Number(match[1]) : null;

@@ -165,7 +165,8 @@ func (s *Store) GetScan(ctx context.Context, id string) (Scan, error) {
 	err := s.pool.QueryRow(ctx, `SELECT scans.id, url, status, requested_at, completed_at, expected_checks, browser_skipped,
 		COALESCE((SELECT jsonb_agg(jsonb_build_object(
 			'check', "check", 'status', status, 'duration_ms', duration_ms,
-			'error', payload->'error', 'findings', payload->'findings'
+			'error', payload->'error', 'findings', payload->'findings',
+			'blocked_by_bot_protection', payload->'blocked_by_bot_protection'
 		) ORDER BY "check") FROM findings WHERE scan_id = scans.id), '[]'::jsonb),
 		reports.scores || jsonb_build_object('version', reports.score_version)
 		FROM scans LEFT JOIN reports ON reports.scan_id = scans.id WHERE scans.id = $1::text::uuid`, id).

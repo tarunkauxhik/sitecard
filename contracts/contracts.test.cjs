@@ -93,7 +93,16 @@ test('result examples', () => {
       error: 'deadline exceeded',
       findings: [],
     },
+    'bot protection blocked the check': {
+      ...result,
+      status: 'blocked',
+      blocked_by_bot_protection: true,
+      findings: [{ id: 'bot_protection.blocked', severity: 'warning',
+        title: 'Bot protection blocked the scan (Cloudflare)', evidence: 'Cloudflare' }],
+    },
+    'explicit false remains valid': { ...result, blocked_by_bot_protection: false, findings: [] },
   }, {
+    'non-boolean bot protection flag': { ...result, blocked_by_bot_protection: 'true', findings: [] },
     'missing findings': result,
     'unknown check': { ...result, check: 'ssl', findings: [] },
     'unknown status': { ...result, status: 'unknown', findings: [] },

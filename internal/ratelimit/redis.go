@@ -27,6 +27,24 @@ end
 return 0
 `)
 
+// The expiration identifies the quota window so an old reservation cannot
+// refund a slot in a newer one.
+var reserveBrowserQuota = redis.NewScript(`
+local count = tonumber(redis.call('GET', KEYS[1]))
+if count and count >= tonumber(ARGV[1]) then return 0 end
+redis.call('INCR', KEYS[1])
+if not count then redis.call('PEXPIRE', KEYS[1], ARGV[2]) end
+return redis.call('PEXPIRETIME', KEYS[1])
+`)
+
+var refundBrowserQuota = redis.NewScript(`
+if redis.call('PEXPIRETIME', KEYS[1]) == tonumber(ARGV[1])
+  and tonumber(redis.call('GET', KEYS[1])) > 0 then
+  redis.call('DECR', KEYS[1])
+end
+return 0
+`)
+
 type redisStore struct {
 	client *redis.Client
 	prefix string

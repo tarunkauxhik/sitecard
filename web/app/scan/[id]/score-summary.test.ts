@@ -46,4 +46,11 @@ describe("ScoreSummary", () => {
     expect(render(noScores)).toContain("Not available");
     expect(render(noScores)).toContain("No scored checks finished successfully.");
   });
+
+  it("explains that bot protection prevented a grade", () => {
+    const noScores = { ...score, version: 2, grade: null, overall: null, checks: { headers: null, dns_tls: null } };
+    const html = render(noScores, [{ ...headers, status: "blocked", blocked_by_bot_protection: true }]);
+    expect(html).toContain("Not available");
+    expect(html).toContain("Bot protection blocked scoring.");
+  });
 });

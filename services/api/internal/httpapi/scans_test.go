@@ -48,13 +48,13 @@ func (f resolverFunc) LookupNetIP(ctx context.Context, network, host string) ([]
 func TestBrowserScanAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
-		allow       func(context.Context) bool
+		reserve     func(context.Context) func(context.Context) error
 		wantChecks  []string
 		wantSkipped bool
 	}{
 		{"off", nil, []string{"headers", "dns_tls", "tech"}, false},
-		{"on", func(context.Context) bool { return true }, []string{"headers", "dns_tls", "tech", "perf", "screenshot"}, false},
-		{"at cap", func(context.Context) bool { return false }, []string{"headers", "dns_tls", "tech"}, true},
+		{"on", func(context.Context) func(context.Context) error { return func(context.Context) error { return nil } }, []string{"headers", "dns_tls", "tech", "perf", "screenshot"}, false},
+		{"at cap", func(context.Context) func(context.Context) error { return nil }, []string{"headers", "dns_tls", "tech"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var saved db.Scan
@@ -66,7 +66,7 @@ func TestBrowserScanAdmission(t *testing.T) {
 				guard: netguard.New(netguard.Config{Resolver: resolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
 					return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
 				})}),
-				allowBrowser: tc.allow,
+				reserveBrowser: tc.reserve,
 			}
 			post := httptest.NewRequest(http.MethodPost, "/v1/scans", strings.NewReader(`{"url":"https://example.com"}`))
 			post.Header.Set("Content-Type", "application/json")
@@ -105,6 +105,76 @@ func mustScanJSON(t *testing.T, scan db.Scan) []byte {
 		t.Fatalf("GET = %d %s", rec.Code, rec.Body)
 	}
 	return rec.Body.Bytes()
+}
+
+func TestBrowserQuotaFollowsScanCreation(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		code                  int
+		reservations, refunds int
+	}{
+		{"new", http.StatusAccepted, 1, 0},
+		{"cached", http.StatusOK, 0, 0},
+		{"insert lost", http.StatusAccepted, 1, 1},
+		{"create failed", http.StatusServiceUnavailable, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reserved, refunded int
+			store := &quotaTestStore{outcome: tc.name}
+			request := httptest.NewRequest(http.MethodPost, "/v1/scans", strings.NewReader(`{"url":"https://example.com"}`))
+			request.Header.Set("Content-Type", "application/json")
+			ctx, cancel := context.WithCancel(request.Context())
+			defer cancel()
+			store.cancel = cancel
+			rec := httptest.NewRecorder()
+			h := scanHandler{
+				store: store,
+				guard: netguard.New(netguard.Config{Resolver: resolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+					return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+				})}),
+				logger: slog.New(slog.DiscardHandler),
+				reserveBrowser: func(context.Context) func(context.Context) error {
+					reserved++
+					return func(ctx context.Context) error {
+						refunded++
+						if err := ctx.Err(); err != nil {
+							t.Errorf("refund context was cancelled: %v", err)
+						}
+						return nil
+					}
+				},
+			}
+			h.post(rec, request.WithContext(ctx))
+			if rec.Code != tc.code || reserved != tc.reservations || refunded != tc.refunds {
+				t.Fatalf("response = %d %s, reservations = %d, refunds = %d", rec.Code, rec.Body, reserved, refunded)
+			}
+		})
+	}
+}
+
+type quotaTestStore struct {
+	fakeStore
+	outcome string
+	cancel  context.CancelFunc
+}
+
+func (s *quotaTestStore) FindCachedScan(context.Context, string) (db.Scan, error) {
+	if s.outcome == "cached" {
+		return db.Scan{ID: "aabd8770-775c-4b96-8fd9-b69767631de5", Status: "done"}, nil
+	}
+	return db.Scan{}, db.ErrScanNotFound
+}
+
+func (s *quotaTestStore) CreateScan(_ context.Context, _ string, scan db.Scan) (db.Scan, error) {
+	switch s.outcome {
+	case "insert lost":
+		return db.Scan{ID: "aabd8770-775c-4b96-8fd9-b69767631de5", Status: "queued"}, nil
+	case "create failed":
+		s.cancel()
+		return db.Scan{}, context.Canceled
+	default:
+		return scan, nil
+	}
 }
 
 func TestPostScan(t *testing.T) {

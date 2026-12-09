@@ -115,10 +115,13 @@ func newResultHandler(record func(context.Context, string, db.CheckResult) (bool
 			return fmt.Errorf("%w: cannot encode findings", bus.ErrPoison)
 		}
 		message, _ := fields["error"].(string)
+		botProtection, _ := fields["blocked_by_bot_protection"].(bool)
 		scanID := fields["scan_id"].(string)
+		check := fields["check"].(string)
 		result := db.CheckResult{
-			Check: fields["check"].(string), Status: fields["status"].(string),
+			Check: check, Status: fields["status"].(string),
 			DurationMS: int32(duration), Error: message, Findings: findings,
+			BlockedByBotProtection: botProtection && check != "dns_tls",
 		}
 		saved, completed, err := record(ctx, scanID, result)
 		if errors.Is(err, db.ErrScanNotFound) {

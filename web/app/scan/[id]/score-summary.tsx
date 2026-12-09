@@ -15,7 +15,9 @@ export function ScoreSummary({ score, checks }: { score: ScanScore | null; check
     const reasons: string[] = [];
     for (const key of ["headers", "dns_tls", "perf"] as const) {
       if ((score.version >= 2 || key === "perf") && score.checks[key] == null) continue;
-      const findings = checks.find((check) => check.check === key)?.findings ?? [];
+      const check = checks.find((check) => check.check === key);
+      if (check?.blocked_by_bot_protection) continue;
+      const findings = check?.findings ?? [];
       const critical = findings.filter((finding) => finding.severity === "critical").length;
       const warnings = findings.filter((finding) => finding.severity === "warning").length;
       if (critical > 0) {
@@ -26,6 +28,8 @@ export function ScoreSummary({ score, checks }: { score: ScanScore | null; check
     }
     explanation = reasons.length ? `${reasons.join(" · ")}.` : "No critical findings or warnings in scored checks.";
     if (grade === "C" && overall != null && overall >= 80) explanation += " Grade capped at C.";
+  } else if (checks.some((check) => check.blocked_by_bot_protection && (check.check === "headers" || check.check === "perf"))) {
+    explanation = "Bot protection blocked scoring.";
   } else if (score) {
     explanation = "No scored checks finished successfully.";
   }

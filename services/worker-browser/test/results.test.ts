@@ -2,10 +2,48 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { assertResult, parseTask } from '../src/contracts.ts';
+import type { CheckResult } from '../src/contracts.ts';
+import { challengeOutcome } from '../src/bot-protection.ts';
 import { mapPerformance, mapScreenshot } from '../src/findings.ts';
 
 const fixture = JSON.parse(readFileSync(new URL('fixtures/lighthouse.json', import.meta.url), 'utf8'));
 const scanID = 'aabd8770-775c-4b96-8fd9-b69767631de5';
+
+test('maps a final challenge page to blocked, schema-valid browser results', () => {
+  const url = 'https://example.com/';
+  const cases = [
+    ['Cloudflare', { title: 'Just a moment...', url, html: '<script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>' }],
+    ['Cloudflare', { title: 'Just a moment...', url: url + 'cdn-cgi/challenge-platform/h/g/flow' }],
+    ['Akamai', { title: 'Access Denied', url: 'https://errors.edgesuite.net/18.redacted' }],
+    ['Imperva/Incapsula', { title: 'Request unsuccessful', url: url + '_Incapsula_Resource' }],
+    ['DataDome', { title: 'Please verify', url: 'https://geo.captcha-delivery.com/captcha/' }],
+    ['PerimeterX/HUMAN', { title: 'Access denied', url: 'https://captcha.px-cdn.net/demo/captcha.html' }],
+    ['AWS WAF', { title: '', url, status: 202, headers: { 'x-amzn-waf-action': 'challenge' } }],
+  ] as const;
+  for (const [vendor, page] of cases) {
+    const outcome = challengeOutcome(page);
+    assert.ok(outcome, vendor);
+    for (const check of ['perf', 'screenshot'] as const) {
+      const result: CheckResult = outcome[check];
+      assert.equal(result.status, 'blocked');
+      assert.equal(result.blocked_by_bot_protection, true);
+      assert.doesNotThrow(() => assertResult({ version: 1, scan_id: scanID, check, duration_ms: 1, ...result }));
+    }
+    assert.equal(outcome.perf.findings[0].evidence, vendor);
+    assert.deepEqual(outcome.screenshot.findings, []);
+  }
+  assert.equal(challengeOutcome({ title: 'Access Denied', url, status: 403 }), undefined);
+  assert.equal(challengeOutcome({ title: 'Just a moment...', url, status: 403 }), undefined);
+  assert.equal(challengeOutcome({ title: 'Access Denied', url: url + '?https://errors.edgesuite.net/', status: 403 }), undefined);
+  assert.equal(challengeOutcome({ title: 'Access Denied', url: 'https://errors.edgesuite.net.example.com/', status: 403 }), undefined);
+  for (const html of [
+    '<iframe src="https://geo.captcha-delivery.com.example.com/captcha/"></iframe>',
+    '<p>Contact support about px-captcha.</p>',
+    '<a href="https://docs.awswaf.com/">Help</a><script src="/challenge.js"></script>',
+  ]) {
+    assert.equal(challengeOutcome({ title: 'Access Denied', url, status: 403, html }), undefined);
+  }
+});
 
 test('maps the recorded mobile Lighthouse report to findings', () => {
   const findings = mapPerformance(fixture);

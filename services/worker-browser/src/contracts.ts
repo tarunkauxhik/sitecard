@@ -18,8 +18,9 @@ export interface Finding {
 }
 
 export interface CheckResult {
-  status: 'ok' | 'failed' | 'timeout';
+  status: 'ok' | 'failed' | 'timeout' | 'blocked';
   error?: string;
+  blocked_by_bot_protection?: boolean;
   findings: Finding[];
 }
 

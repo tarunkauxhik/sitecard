@@ -224,16 +224,19 @@ Key rules:
 - **At-least-once + idempotency:** the aggregator locks the scan row and inserts each
   `(scan_id, check)` once. It ignores duplicate deliveries and results for terminal scans.
 - **Browser admission:** `BROWSER_SCANS_ENABLED=true` enables browser checks. An atomic Redis
-  counter admits up to 120 browser scans per hour across the API. At the cap or if Redis is
-  unavailable, the API creates a fast scan and returns `browser_skipped: true` in POST and GET.
+  counter admits up to 120 browser scans per hour across the API. Cached and coalesced submissions
+  use no slot. If the Postgres insert fails or joins an existing scan, the API returns its slot
+  to the same quota window. At the cap or if Redis is unavailable, the API creates a fast scan and
+  returns `browser_skipped: true` in POST and GET.
 - **Completion:** each scan stores its expected checks. The default is `headers`, `dns_tls`, and
   `tech`. Admitted browser scans add `perf` and `screenshot`. When all expected results arrive,
   the scan is `done` if all succeeded, `partial` if some succeeded, and `failed` if none succeeded.
   `GET /v1/scans/{id}` and the SSE stream include the stored results in `checks` and the scan's
   `expected_checks`. The report marks each expected check without a result as not available.
 - **Scoring:** version 2 averages available scores from headers, DNS/TLS, and Lighthouse
-  performance. The existing grade thresholds and critical-finding cap apply. Stored reports
-  keep their original score and version.
+  performance. Results flagged for bot protection are excluded. DNS/TLS runs independently and
+  stays eligible. If no scored check is available, the report has no grade. The existing grade
+  thresholds and critical-finding cap apply. Stored reports keep their original score and version.
 - **Live progress:** the aggregator sends best-effort Redis notifications after commits. The SSE
   route subscribes before reading its snapshot, sends fresh Postgres state on notifications, and
   checks Postgres every 5 s. It closes after sending the terminal state or at 55 s.
@@ -304,6 +307,7 @@ recent report exists. It can still join an active scan.
 | `status` | `ok` \| `failed` \| `timeout` \| `blocked` | `blocked` includes netguard policy rejections and bot protection |
 | `duration_ms` | int ≥ 0 | |
 | `error` | string, optional | |
+| `blocked_by_bot_protection` | boolean, optional | The check encountered a vendor challenge or block page |
 | `findings[]` | `{id, severity, title, evidence?}` | severity: critical, warning, info, pass; id stable, e.g. `headers.hsts_missing` |
 
 **Completed** (topic `scan.completed`) carries `version` (1), `scan_id` (UUID), `status`
@@ -366,7 +370,9 @@ would add rebuilds and synchronization with completed scans.
   with the header findings. Fetch errors produce `failed`, `timeout`, or `blocked` results.
 - The fast worker runs a shared GET for headers and tech in parallel with DNS/TLS. The GET supplies
   the final response headers, cookie names, and up to 1 MiB of body. Headers and tech report the same
-  status and message if the GET fails. Tech detection uses passive signals from the response.
+  status and message if the GET fails. Both checks report `blocked` when a vendor-specific challenge
+  marker matches. The headers result carries a warning with the vendor name. Tech detection uses
+  passive signals from the response.
   The handler succeeds after Kafka acknowledges all three results. The DNS/TLS check verifies HTTPS on
   port 443 against system roots and checks certificate expiry, TLS versions, the first HTTP response
   on port 80, and IPv6 DNS answers. Each network step uses netguard and has its own timeout.
@@ -378,7 +384,9 @@ would add rebuilds and synchronization with completed scans.
 - `worker-browser` handles one task at a time. It publishes separate `perf` and `screenshot` results
   keyed by scan ID. Lighthouse measures mobile performance with simulated throttling. The screenshot
   comes from the same navigation and is included only when the JPEG is at most 800 px wide and its
-  data URL fits in 200 KB. Both results must pass the shared result schema.
+  data URL fits in 200 KB. If the final document matches a vendor challenge, both browser checks
+  report `blocked`, and the performance result names the vendor for the report notice. Both results
+  must pass the shared result schema.
 - Site load errors publish `failed` or `timeout` results. Browser worker errors use the Go adapter's
   retry delays. Poison records go straight to `scan.tasks.browser.dlq` with the original key, body,
   and headers plus an error header. The worker commits only after Kafka acknowledges both results or
