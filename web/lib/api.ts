@@ -26,6 +26,20 @@ export type ScanScore = {
   checks: { headers: number | null; dns_tls: number | null; perf?: number | null };
 };
 
+export type AIFix = {
+  finding_id: string;
+  title: string;
+  why: string;
+  how: string;
+  effort: "low" | "medium" | "high";
+};
+
+export type AIReport = {
+  summary: string;
+  fixes: AIFix[];
+  source: "llm" | "cache" | "fallback";
+};
+
 export type Scan = {
   scan_id: string;
   url: string;
@@ -34,11 +48,20 @@ export type Scan = {
   completed_at: string | null;
   checks: CheckResult[];
   score: ScanScore | null;
+  ai?: AIReport | null;
   expected_checks?: string[];
   browser_skipped?: boolean;
 };
 
 export const FINAL_STATUSES: ReadonlySet<ScanStatus> = new Set(["done", "partial", "failed"]);
+
+export function aiPendingUntil(scan: Scan): number | undefined {
+  if (scan.ai !== null || !scan.completed_at || !FINAL_STATUSES.has(scan.status)) return;
+  const completedAt = Date.parse(scan.completed_at);
+  const now = Date.now();
+  const deadline = completedAt + 25_000;
+  return completedAt <= now && now < deadline ? deadline : undefined;
+}
 
 // The web app can deploy before the api, so a response may lack expected_checks.
 // Those scans always reported the two scored fast checks.

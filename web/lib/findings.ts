@@ -2,6 +2,10 @@ import type { Finding, Severity } from "./api";
 
 export const SEVERITIES: readonly Severity[] = ["critical", "warning", "info", "pass"];
 
+export function findingAnchor(check: string, id: string): string {
+  return "finding-" + check + "-" + id;
+}
+
 export type FindingGroup = { severity: Severity; findings: Finding[] };
 
 // groupFindings returns non-empty groups in severity order, keeping the api's order

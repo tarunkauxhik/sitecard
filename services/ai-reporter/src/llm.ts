@@ -50,6 +50,23 @@ export function configuredChat(env: NodeJS.ProcessEnv) {
   });
 }
 
+// Production starts with the endpoint off. Any gap in the settings keeps the reporter on
+// templates instead of stopping it, so a half-edited env file never takes reports down.
+export function llmFromEnv(env: NodeJS.ProcessEnv, fetcher: typeof fetch = fetch): { chat?: ChatClient; cap: number } {
+  const off = { cap: 0 };
+  const baseURL = env.LLM_BASE_URL?.trim();
+  const model = env.LLM_MODEL?.trim();
+  const apiKey = env.LLM_API_KEY?.trim();
+  if (env.LLM_ENABLED?.trim().toLowerCase() !== 'true' || !baseURL || !model || !apiKey) return off;
+  const cap = Number(env.LLM_DAILY_CALL_CAP?.trim() || 500);
+  if (!Number.isSafeInteger(cap) || cap < 0) return off;
+  try {
+    return { chat: new ChatClient({ baseURL, model, apiKey }, fetcher), cap };
+  } catch {
+    return off;
+  }
+}
+
 export class ChatClient {
   readonly model: string;
   readonly #endpoint: URL;

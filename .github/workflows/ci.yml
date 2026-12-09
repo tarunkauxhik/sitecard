@@ -161,14 +161,14 @@ jobs:
 
   image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [go, contracts, secrets]
+    needs: [go, contracts, secrets, ai-reporter]
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
       packages: write
     strategy:
       matrix:
-        # The browser services build from their own directory; the rest need the repository root.
+        # The browser services and the AI reporter build from their own directory; the rest need the repository root.
         include:
           - service: api
             context: .
@@ -182,6 +182,8 @@ jobs:
             context: services/chrome
           - service: worker-browser
             context: .
+          - service: ai-reporter
+            context: services/ai-reporter
     steps:
       - uses: actions/checkout@v5
         with:

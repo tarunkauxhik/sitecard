@@ -19,8 +19,8 @@ if ! flock -w 120 9; then
 fi
 
 registry=ghcr.io/tarunkauxhik
-expected_services='aggregator api chrome egress-proxy kafka postgres redis worker-browser worker-fast'
-expected_images="$registry/sitecard-aggregator:$sha $registry/sitecard-api:$sha $registry/sitecard-chrome:$sha $registry/sitecard-egress-proxy:$sha $registry/sitecard-worker-browser:$sha $registry/sitecard-worker-fast:$sha"
+expected_services='aggregator ai-reporter api chrome egress-proxy kafka postgres redis worker-browser worker-fast'
+expected_images="$registry/sitecard-aggregator:$sha $registry/sitecard-ai-reporter:$sha $registry/sitecard-api:$sha $registry/sitecard-chrome:$sha $registry/sitecard-egress-proxy:$sha $registry/sitecard-worker-browser:$sha $registry/sitecard-worker-fast:$sha"
 last_ok=
 if [[ -f deploys.log ]]; then
   last_ok=$(awk '$3 == "ok" && length($2) == 40 && $2 ~ /^[0-9a-f]+$/ { sha = $2 } END { print sha }' deploys.log)
@@ -42,7 +42,8 @@ words() {
 # Kafka and Redis and applies migrations. Rollbacks skip that: migrations must work with
 # the previous release, and an older manifest may have no Postgres at all.
 start_release() {
-  local release=$1 migrate=${2-} config="releases/$1.yaml" apps body
+  local release=$1 migrate=${2-} config="releases/$1.yaml" apps body reporters
+  local -a reporter_ids
   # Compose selects containers by its project label. Check Sitecard's label as well.
   if ! docker container ls --all --filter 'label=com.docker.compose.project=sitecard' \
       --format '{{.Label "project"}}' | awk '$0 != "sitecard" { bad = 1 } END { exit bad }'; then
@@ -54,6 +55,14 @@ start_release() {
   if [[ $migrate == migrate ]]; then
     compose "$release" "$config" up -d --wait --wait-timeout 150 --pull never postgres kafka redis &&
       compose "$release" "$config" run --rm --no-deps --pull never --entrypoint /migrate api || return 1
+  elif [[ " $apps " != *" ai-reporter "* ]]; then
+    # Compose keeps orphans on rollback. Stop only the reporter if the old release predates it.
+    reporters=$(docker container ls --quiet --filter 'label=com.docker.compose.project=sitecard' \
+      --filter 'label=com.docker.compose.service=ai-reporter' --filter 'label=project=sitecard') || return 1
+    if [[ -n $reporters ]]; then
+      mapfile -t reporter_ids <<<"$reporters"
+      timeout 35 docker stop --time 30 "${reporter_ids[@]}" >/dev/null || return 1
+    fi
   fi
   # shellcheck disable=SC2086 # one service name per word
   compose "$release" "$config" up -d --wait --wait-timeout 150 --pull never $apps &&
