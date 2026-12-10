@@ -10,6 +10,7 @@ import (
 
 	"github.com/tarunkauxhik/sitecard/internal/bus"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel"
 )
 
 const requestTimeout = 10 * time.Second
@@ -45,8 +46,9 @@ func (p *Publisher) Publish(ctx context.Context, topic, key string, value []byte
 	ack := make(chan error, 1)
 	// An idempotent send in flight can outlive its context. Own the bytes and let
 	// the caller release its database transaction even if the broker replies later.
-	p.client.Produce(ctx, &kgo.Record{Topic: topic, Key: []byte(key), Value: bytes.Clone(value)},
-		func(_ *kgo.Record, err error) { ack <- err })
+	record := &kgo.Record{Topic: topic, Key: []byte(key), Value: bytes.Clone(value)}
+	otel.GetTextMapPropagator().Inject(ctx, (*headerCarrier)(&record.Headers))
+	p.client.Produce(ctx, record, func(_ *kgo.Record, err error) { ack <- err })
 	select {
 	case err := <-ack:
 		if err != nil {

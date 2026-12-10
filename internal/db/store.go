@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tarunkauxhik/sitecard/internal/scoring"
+	"github.com/tarunkauxhik/sitecard/internal/telemetry"
 )
 
 const queryTimeout = 3 * time.Second
@@ -117,8 +118,8 @@ func (s *Store) CreateScan(ctx context.Context, domain string, scan Scan) (Scan,
 			if err != nil {
 				return fmt.Errorf("marshal %s scan task: %w", kind, err)
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO outbox (topic, key, payload) VALUES ($1, $2, $3)`,
-				"scan.tasks."+kind, scan.ID, payload); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO outbox (topic, key, payload, traceparent) VALUES ($1, $2, $3, NULLIF($4, ''))`,
+				"scan.tasks."+kind, scan.ID, payload, telemetry.Traceparent(ctx)); err != nil {
 				return &queryError{"insert outbox row", err}
 			}
 		}

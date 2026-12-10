@@ -64,6 +64,8 @@ jobs:
             deploy:
               - 'deploy/**'
               - 'compose.yaml'
+            otel:
+              - 'deploy/otel/**'
             backup:
               - 'deploy/backup/**'
               - 'internal/db/migrations/**'
@@ -362,6 +364,23 @@ jobs:
           export EXPECTED_MIGRATION
           bash deploy/backup/restore_test.sh
 
+  otel:
+    needs: changes
+    if: >-
+      github.event_name == 'push' ||
+      contains(fromJSON(needs.changes.outputs.areas), 'otel') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'workflows')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # Validates collector.yaml with the pinned image and proves the scrub processor removes
+      # IP addresses and query strings before export.
+      - name: Validate the collector config and test the scrub
+        run: bash deploy/otel/scrub_test.sh
+
   image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [go, contracts, secrets, ai-reporter]
@@ -409,7 +428,7 @@ jobs:
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [image, web, egress-proxy, worker-browser, browser-isolation, backup]
+    needs: [image, web, egress-proxy, worker-browser, browser-isolation, backup, otel]
     runs-on: ubuntu-24.04-arm
     permissions: {}
     concurrency:
@@ -434,7 +453,7 @@ jobs:
 
   ci-ok:
     if: always()
-    needs: [changes, go, contracts, web, secrets, egress-proxy, worker-browser, browser-isolation, ai-reporter, backup, image, deploy]
+    needs: [changes, go, contracts, web, secrets, egress-proxy, worker-browser, browser-isolation, ai-reporter, backup, otel, image, deploy]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

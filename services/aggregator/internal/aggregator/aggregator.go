@@ -17,7 +17,17 @@ import (
 	"github.com/tarunkauxhik/sitecard/internal/db"
 	"github.com/tarunkauxhik/sitecard/internal/progress"
 	"github.com/tarunkauxhik/sitecard/internal/scancache"
+	"github.com/tarunkauxhik/sitecard/internal/telemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 )
+
+// Both workers report duration_ms, so one histogram here covers every check.
+var checkDuration, _ = telemetry.Meter().Int64Histogram("sitecard.check.duration",
+	metric.WithDescription("Check run time reported by the workers, by check and status"),
+	metric.WithUnit("ms"),
+	metric.WithExplicitBucketBoundaries(50, 100, 250, 500, 1000, 2500, 5000, 10000, 20000, 30000, 45000))
 
 type publishProgress func(context.Context, string, progress.Event) error
 type notifyProgress func(context.Context, string, progress.Event)
@@ -123,12 +133,20 @@ func newResultHandler(record func(context.Context, string, db.CheckResult) (bool
 			DurationMS: int32(duration), Error: message, Findings: findings,
 			BlockedByBotProtection: botProtection && check != "dns_tls",
 		}
+		ctx, span := telemetry.Tracer().Start(ctx, "aggregate result", traceAttrs(scanID, result))
+		defer span.End()
 		saved, completed, err := record(ctx, scanID, result)
 		if errors.Is(err, db.ErrScanNotFound) {
 			return fmt.Errorf("%w: unknown scan ID", bus.ErrPoison)
 		}
 		if err != nil {
 			return fmt.Errorf("record result: %w", err)
+		}
+		if saved {
+			// Counted once per stored result, so redelivered messages do not skew it.
+			checkDuration.Record(ctx, int64(result.DurationMS), metric.WithAttributes(
+				attribute.String("check", result.Check), attribute.String("status", result.Status)))
+			span.SetAttributes(attribute.Bool("sitecard.saved", true), attribute.String("sitecard.completed", completed))
 		}
 		if saved && notify != nil {
 			event := progress.Event{Type: "check", Check: result.Check, Status: result.Status}
@@ -140,4 +158,9 @@ func newResultHandler(record func(context.Context, string, db.CheckResult) (bool
 		}
 		return nil
 	}, nil
+}
+
+func traceAttrs(scanID string, result db.CheckResult) trace.SpanStartOption {
+	return trace.WithAttributes(attribute.String("sitecard.scan_id", scanID),
+		attribute.String("sitecard.check", result.Check), attribute.String("sitecard.check.status", result.Status))
 }

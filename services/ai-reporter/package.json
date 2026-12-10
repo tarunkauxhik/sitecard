@@ -2,7 +2,9 @@
   "name": "sitecard-ai-reporter",
   "private": true,
   "type": "module",
-  "engines": { "node": "24.x" },
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "start": "node --env-file-if-exists=.env.local src/main.ts",
     "lint": "eslint .",
@@ -13,6 +15,14 @@
   },
   "dependencies": {
     "@confluentinc/kafka-javascript": "1.11.1",
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/context-async-hooks": "3.1.2",
+    "@opentelemetry/core": "3.1.2",
+    "@opentelemetry/exporter-metrics-otlp-http": "0.302.0",
+    "@opentelemetry/exporter-trace-otlp-http": "0.302.0",
+    "@opentelemetry/resources": "3.1.2",
+    "@opentelemetry/sdk-metrics": "3.1.2",
+    "@opentelemetry/sdk-trace": "3.1.2",
     "pg": "^8.16.3",
     "redis": "^5.8.2",
     "zod": "^4.1.13"

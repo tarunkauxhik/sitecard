@@ -1,8 +1,10 @@
+import { SpanStatusCode } from '@opentelemetry/api';
 import { CallUnavailable } from './llm.ts';
 import type { ChatClient } from './llm.ts';
 import { cacheKey, fallbackReport, prioritySummary } from './report.ts';
 import type { Finding, Report } from './report.ts';
 import type { Completion } from './consumer.ts';
+import { aiLatency, aiReports, tracer } from './telemetry.ts';
 
 export interface ReportRecord {
   report: Report;
@@ -28,7 +30,20 @@ interface ReporterOptions {
 
 const sentences = new Intl.Segmenter('en', { granularity: 'sentence' });
 
-export function createReporter({ chat, admit, cache, log, now = Date.now }: ReporterOptions) {
+export function createReporter(options: ReporterOptions) {
+  const generate = reporter(options);
+  return (findings: Finding[]) => tracer.startActiveSpan('ai report', async (span) => {
+    try {
+      const record = await generate(findings);
+      span.setAttribute('sitecard.ai.source', record.source);
+      return record;
+    } finally {
+      span.end();
+    }
+  });
+}
+
+function reporter({ chat, admit, cache, log, now = Date.now }: ReporterOptions) {
   let failures = 0;
   let openUntil = 0;
   let probing = false;
@@ -43,7 +58,10 @@ export function createReporter({ chat, admit, cache, log, now = Date.now }: Repo
         const remaining = summary.slice(opening.segment.length).trimStart();
         report = { ...report, summary: remaining || prioritySummary(findings, report.fixes) };
       }
-      log?.({ source, latency_ms: Math.round(performance.now() - started), prompt_bytes: metrics?.promptBytes,
+      const latencyMs = Math.round(performance.now() - started);
+      aiReports.add(1, { source });
+      aiLatency.record(latencyMs, { source });
+      log?.({ source, latency_ms: latencyMs, prompt_bytes: metrics?.promptBytes,
         response_bytes: metrics?.responseBytes, input_tokens: metrics?.inputTokens, output_tokens: metrics?.outputTokens,
         attempts: metrics?.attempts ?? 0, attempt_failures: metrics?.attemptFailures ?? [],
         repaired: metrics?.repaired ?? 0, response_modes: metrics?.responseModes });
@@ -62,7 +80,7 @@ export function createReporter({ chat, admit, cache, log, now = Date.now }: Repo
     if (now() < openUntil || probing) return fallback();
     probing = failures >= 5;
     try {
-      const result = await chat.generateReport(findings, { admit });
+      const result = await callModel(chat, findings, admit);
       metrics = result.metrics;
       if ('error' in result) throw result.error;
       const { report, totalFixes, injectionDrops } = result.parsed;
@@ -87,6 +105,30 @@ export function createReporter({ chat, admit, cache, log, now = Date.now }: Repo
       probing = false;
     }
   };
+}
+
+// The span records counts and failure categories only: never prompts, responses, the model
+// name or the endpoint URL. The fetch is not auto-instrumented, so no URL reaches telemetry.
+function callModel(chat: ChatClient, findings: Finding[], admit: ReporterOptions['admit']) {
+  return tracer.startActiveSpan('llm call', async (span) => {
+    try {
+      const result = await chat.generateReport(findings, { admit });
+      const { metrics } = result;
+      span.setAttributes({
+        'sitecard.llm.attempts': metrics.attempts, 'sitecard.llm.repairs': metrics.repaired,
+        'sitecard.llm.failures': metrics.attemptFailures.map(({ category }) => category),
+        ...(metrics.inputTokens === undefined ? {} : { 'gen_ai.usage.input_tokens': metrics.inputTokens }),
+        ...(metrics.outputTokens === undefined ? {} : { 'gen_ai.usage.output_tokens': metrics.outputTokens }),
+      });
+      if ('error' in result) span.setStatus({ code: SpanStatusCode.ERROR, message: 'no usable report' });
+      return result;
+    } catch (error) {
+      span.setStatus({ code: SpanStatusCode.ERROR, message: 'call failed' });
+      throw error;
+    } finally {
+      span.end();
+    }
+  });
 }
 
 export function createHandler(store: Store, generate: (findings: Finding[]) => Promise<ReportRecord>,

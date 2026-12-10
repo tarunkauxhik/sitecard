@@ -6,6 +6,9 @@ import (
 	"net/netip"
 	"strconv"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 )
 
 func clientIP(r *http.Request, trustCF bool) netip.Addr {
@@ -36,6 +39,7 @@ func withRateLimit(trustCF bool, allow func(context.Context, netip.Addr) time.Du
 			return
 		}
 		if retry := allow(r.Context(), ip); retry > 0 {
+			rateLimited.Add(r.Context(), 1, metric.WithAttributes(attribute.String("http.route", r.Pattern)))
 			skipBodyDrain(w, r)
 			seconds := (retry + time.Second - 1) / time.Second
 			w.Header().Set("Cache-Control", "no-store")

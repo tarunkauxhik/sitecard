@@ -1,6 +1,8 @@
 import { KafkaJS } from '@confluentinc/kafka-javascript';
+import { SpanKind, SpanStatusCode } from '@opentelemetry/api';
 import { processRecord } from './consumer.ts';
 import type { Completion } from './consumer.ts';
+import { contextFromHeaders, dlqMessages, tracer } from './telemetry.ts';
 
 const topic = 'scan.completed';
 
@@ -30,24 +32,33 @@ export async function consume(brokers: string[], work: (completion: Completion) 
       partitionsConsumedConcurrently: 1,
       async eachMessage({ partition, message }) {
         if (failed || signal.aborted) return;
-        try {
-          await processRecord(message.value, {
-            async deadLetter(error) {
-              const previous = message.headers?.error;
-              const errors = Array.isArray(previous) ? [...previous, error] : previous ? [previous, error] : [error];
-              await producer.send({ topic: topic + '.dlq', messages: [{
-                key: message.key, value: message.value, headers: { ...message.headers, error: errors },
-              }] });
-            },
-            async commit() {
-              await consumer.commitOffsets([{ topic, partition, offset: String(BigInt(message.offset) + 1n) }]);
-            },
-          }, work);
-        } catch {
-          // Later offsets must never commit past a failed DLQ send or commit.
-          failed = true;
-          stop();
-        }
+        // The aggregator's outbox row carries the scan's traceparent into these headers.
+        await tracer.startActiveSpan(`consume ${topic}`, { kind: SpanKind.CONSUMER, attributes: {
+          'messaging.system': 'kafka', 'messaging.destination.name': topic, 'sitecard.scan_id': message.key?.toString() ?? '',
+        } }, contextFromHeaders(message.headers), async (span) => {
+          try {
+            await processRecord(message.value, {
+              async deadLetter(error) {
+                const previous = message.headers?.error;
+                const errors = Array.isArray(previous) ? [...previous, error] : previous ? [previous, error] : [error];
+                await producer.send({ topic: topic + '.dlq', messages: [{
+                  key: message.key, value: message.value, headers: { ...message.headers, error: errors },
+                }] });
+                dlqMessages.add(1, { 'messaging.destination.name': topic + '.dlq' });
+                span.setStatus({ code: SpanStatusCode.ERROR, message: 'dead-lettered' });
+              },
+              async commit() {
+                await consumer.commitOffsets([{ topic, partition, offset: String(BigInt(message.offset) + 1n) }]);
+              },
+            }, work);
+          } catch {
+            // Later offsets must never commit past a failed DLQ send or commit.
+            failed = true;
+            stop();
+          } finally {
+            span.end();
+          }
+        });
       },
     });
     await stopped.promise;

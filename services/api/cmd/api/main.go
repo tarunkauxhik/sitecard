@@ -21,11 +21,14 @@ import (
 	"github.com/tarunkauxhik/sitecard/internal/progress"
 	"github.com/tarunkauxhik/sitecard/internal/ratelimit"
 	"github.com/tarunkauxhik/sitecard/internal/scancache"
+	"github.com/tarunkauxhik/sitecard/internal/telemetry"
 	"github.com/tarunkauxhik/sitecard/services/api/internal/httpapi"
+	"go.opentelemetry.io/otel/metric"
 )
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	flushTelemetry := telemetry.Setup(context.Background(), "api", logger)
 
 	addr := os.Getenv("API_ADDR")
 	if addr == "" {
@@ -59,6 +62,18 @@ func main() {
 	trustCF := os.Getenv("TRUST_CF_CONNECTING_IP") == "true"
 	browserScansEnabled := os.Getenv("BROWSER_SCANS_ENABLED") == "true"
 	allowedOrigins := httpapi.ParseAllowedOrigins(os.Getenv("ALLOWED_ORIGINS"))
+	if browserScansEnabled {
+		_, _ = telemetry.Meter().Int64ObservableGauge("sitecard.browser.quota_used",
+			metric.WithDescription("Browser scan slots spent in the current hourly window"),
+			metric.WithInt64Callback(func(ctx context.Context, o metric.Int64Observer) error {
+				used, err := limits.BrowserQuotaUsed(ctx)
+				if err != nil {
+					return err
+				}
+				o.Observe(used)
+				return nil
+			}))
+	}
 
 	// Stop cleanly on Ctrl+C or SIGTERM (docker stop), finishing in-flight requests.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -119,6 +134,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	flushTelemetry()
 	logger.Info("api stopped")
 }
 

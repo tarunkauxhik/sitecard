@@ -9,7 +9,13 @@ import (
 	"time"
 
 	"github.com/tarunkauxhik/sitecard/internal/bus"
+	"github.com/tarunkauxhik/sitecard/internal/telemetry"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 )
 
 var retryDelays = [...]time.Duration{100 * time.Millisecond, 400 * time.Millisecond, 1600 * time.Millisecond}
@@ -70,7 +76,8 @@ func (c *Consumer) Consume(ctx context.Context, topic, group string, handler fun
 		for _, record := range fetches.Records() {
 			// Cancellation stops the poll loop. The active record keeps its own I/O deadlines.
 			workCtx := context.WithoutCancel(ctx)
-			if err := handleRecord(workCtx, client, record, handler); err != nil {
+			handled, err := handleRecord(workCtx, client, record, handler)
+			if err != nil {
 				return err
 			}
 			pending = record
@@ -78,6 +85,9 @@ func (c *Consumer) Consume(ctx context.Context, topic, group string, handler fun
 				return fmt.Errorf("commit Kafka record: %w", err)
 			}
 			pending = nil
+			if handled {
+				telemetry.MarkSuccess(group)
+			}
 		}
 		client.AllowRebalance()
 		if pollErr != nil {
@@ -91,7 +101,14 @@ func (c *Consumer) Consume(ctx context.Context, topic, group string, handler fun
 	return nil
 }
 
-func handleRecord(ctx context.Context, client *kgo.Client, record *kgo.Record, handler func(context.Context, bus.Message) error) error {
+// handleRecord reports whether the handler succeeded; false with a nil error means the record went to the DLQ.
+func handleRecord(ctx context.Context, client *kgo.Client, record *kgo.Record, handler func(context.Context, bus.Message) error) (bool, error) {
+	// Producers write the scan's traceparent into the headers, so this span joins the scan's trace.
+	ctx = otel.GetTextMapPropagator().Extract(ctx, (*headerCarrier)(&record.Headers))
+	ctx, span := telemetry.Tracer().Start(ctx, "consume "+record.Topic, trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(attribute.String("messaging.system", "kafka"), topicAttr(record.Topic),
+			attribute.String("sitecard.scan_id", string(record.Key))))
+	defer span.End()
 	message := bus.Message{Key: string(record.Key), Value: record.Value}
 	err := handler(ctx, message)
 	for _, delay := range retryDelays {
@@ -102,8 +119,10 @@ func handleRecord(ctx context.Context, client *kgo.Client, record *kgo.Record, h
 		err = handler(ctx, message)
 	}
 	if err == nil {
-		return nil
+		return true, nil
 	}
+	// Handler errors can carry database detail, so the span gets a fixed description.
+	span.SetStatus(codes.Error, "dead-lettered")
 	dead := &kgo.Record{
 		Topic: record.Topic + ".dlq", Key: record.Key, Value: record.Value,
 		Headers: append(slices.Clone(record.Headers), kgo.RecordHeader{Key: "error", Value: []byte(err.Error())}),
@@ -111,9 +130,10 @@ func handleRecord(ctx context.Context, client *kgo.Client, record *kgo.Record, h
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	if err := client.ProduceSync(ctx, dead).FirstErr(); err != nil {
-		return fmt.Errorf("publish Kafka dead-letter record: %w", err)
+		return false, fmt.Errorf("publish Kafka dead-letter record: %w", err)
 	}
-	return nil
+	dlqMessages.Add(ctx, 1, metric.WithAttributes(topicAttr(dead.Topic)))
+	return false, nil
 }
 
 func commitRecord(ctx context.Context, client *kgo.Client, record *kgo.Record) error {

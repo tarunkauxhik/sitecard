@@ -41,7 +41,7 @@ func NewRouter(store ScanStore, guard *netguard.Guard, logger *slog.Logger, allo
 	mux.HandleFunc("/v1/scans", cors(scanMethodNotAllowed("POST")))
 	mux.HandleFunc("/v1/scans/{id}", cors(scanMethodNotAllowed("GET, HEAD")))
 	mux.HandleFunc("/v1/scans/{id}/events", cors(scanMethodNotAllowed("GET")))
-	return mux
+	return withTracing(mux)
 }
 
 func healthz(w http.ResponseWriter, _ *http.Request) {

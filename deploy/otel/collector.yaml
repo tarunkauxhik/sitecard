@@ -1,0 +1,101 @@
+# OpenTelemetry Collector for Sitecard (production). Services send OTLP/HTTP here over the
+# internal Docker networks; the collector publishes no host port. It scrubs every span and
+# metric, then forwards to the OTLP backend set in /opt/sitecard/env/otel-collector.env.
+# deploy/otel/scrub_test.sh proves the scrub against the real collector image.
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+  # Consumer lag per group and topic. Per-partition series are off to stay within backend
+  # series limits; lag_sum per group and topic is what readiness and alerts need.
+  kafka_metrics:
+    brokers: [kafka:9092]
+    protocol_version: 3.9.0
+    scrapers: [consumers]
+    collection_interval: 60s
+    topic_match: '^scan\.'
+    group_match: '^(worker-fast|worker-browser|aggregator|ai-reporter)$'
+    metrics:
+      kafka.consumer_group.lag:
+        enabled: false
+      kafka.consumer_group.offset:
+        enabled: false
+      kafka.consumer_group.offset_sum:
+        enabled: false
+
+processors:
+  # First in every pipeline: refuses data before the container limit (128 MB) is reached,
+  # so services drop telemetry instead of the collector being killed.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 100
+    spike_limit_mib: 25
+  # Defence in depth: services already avoid these values, but a future attribute must not
+  # leak a client address or a query string. Keys that name an address are dropped, and IP
+  # addresses and query strings inside any remaining value are masked.
+  transform/scrub:
+    error_mode: ignore
+    trace_statements:
+      - context: resource
+        statements: &scrub
+          - delete_matching_keys(attributes, "(?i)(^|[._])(ip|ips|address|addr|peer|client)([._]|$)")
+          - delete_key(attributes, "url.query")
+          - replace_all_patterns(attributes, "value", "\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b", "[ip]")
+          - replace_all_patterns(attributes, "value", "(?i)\\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\\b", "[ip]")
+          - replace_all_patterns(attributes, "value", "(?i)(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?", "[ip]")
+          - replace_all_patterns(attributes, "value", "\\?\\S*", "")
+      - context: span
+        statements: *scrub
+      - context: span
+        statements:
+          - replace_pattern(name, "\\?\\S*", "")
+      - context: spanevent
+        statements: *scrub
+    metric_statements:
+      - context: resource
+        statements: *scrub
+      - context: datapoint
+        statements: *scrub
+  batch:
+    send_batch_size: 512
+    timeout: 5s
+
+exporters:
+  otlphttp:
+    endpoint: ${env:OTLP_BACKEND_ENDPOINT}
+    headers:
+      Authorization: ${env:OTLP_BACKEND_AUTHORIZATION}
+    timeout: 10s
+    # Bounded: a backend outage holds at most this many batches, then drops new ones.
+    sending_queue:
+      enabled: true
+      num_consumers: 2
+      queue_size: 200
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 300s
+
+service:
+  extensions: [health_check]
+  telemetry:
+    logs:
+      level: warn
+    metrics:
+      level: none
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/scrub, batch]
+      exporters: [otlphttp]
+    metrics:
+      receivers: [otlp, kafka_metrics]
+      processors: [memory_limiter, transform/scrub, batch]
+      exporters: [otlphttp]

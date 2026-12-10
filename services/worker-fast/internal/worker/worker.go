@@ -11,11 +11,15 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/tarunkauxhik/sitecard/internal/bus"
 	"github.com/tarunkauxhik/sitecard/internal/netguard"
+	"github.com/tarunkauxhik/sitecard/internal/telemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -126,6 +130,11 @@ func (w *Worker) checkResponse(ctx context.Context, target string, headers, tech
 }
 
 func (w *Worker) runChecks(ctx context.Context, scan task, check func(context.Context, []Result), names ...string) error {
+	// Headers and tech share one GET, so they share one span. The span records statuses,
+	// never the scanned URL, and the guarded HTTP client sends no trace headers to the site.
+	ctx, span := telemetry.Tracer().Start(ctx, "check "+strings.Join(names, "+"),
+		trace.WithAttributes(attribute.String("sitecard.scan_id", scan.ScanID)))
+	defer span.End()
 	started := time.Now()
 	results := make([]Result, len(names))
 	for i, name := range names {
@@ -144,6 +153,7 @@ func (w *Worker) runChecks(ctx context.Context, scan task, check func(context.Co
 	duration := time.Since(started).Milliseconds()
 	var publishErr error
 	for _, result := range results {
+		span.SetAttributes(attribute.String("sitecard.check."+result.Check+".status", result.Status))
 		result.DurationMS = duration
 		publishErr = errors.Join(publishErr, w.publishResult(ctx, result))
 	}

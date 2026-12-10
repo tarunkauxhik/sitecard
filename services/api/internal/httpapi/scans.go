@@ -18,6 +18,9 @@ import (
 	"github.com/tarunkauxhik/sitecard/internal/db"
 	"github.com/tarunkauxhik/sitecard/internal/netguard"
 	"github.com/tarunkauxhik/sitecard/internal/scancache"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -138,6 +141,7 @@ func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if cached.ID != "" {
+			countSubmission(ctx, "cached")
 			writeSubmission(w, http.StatusOK, cached, scanSubmission{Cached: true, FreshDenied: freshDenied})
 			return
 		}
@@ -151,6 +155,7 @@ func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
 		ownsKey = err == nil && won
 		if err == nil && scanIDPattern.MatchString(other) {
 			if active := h.waitForInflight(ctx, canonical, other); active.ID != "" {
+				countSubmission(ctx, "coalesced")
 				writeSubmission(w, http.StatusAccepted, active, scanSubmission{Coalesced: true, FreshDenied: freshDenied})
 				return
 			}
@@ -195,6 +200,12 @@ func (h scanHandler) post(w http.ResponseWriter, r *http.Request) {
 		h.unavailable(w, "create scan", id, err)
 		return
 	}
+	if accepted.ID == id {
+		countSubmission(ctx, "created")
+	} else {
+		countSubmission(ctx, "coalesced")
+	}
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("sitecard.scan_id", accepted.ID))
 	writeSubmission(w, http.StatusAccepted, accepted, scanSubmission{Coalesced: accepted.ID != id, FreshDenied: freshDenied})
 }
 
@@ -209,6 +220,7 @@ func (h scanHandler) findCachedScan(ctx context.Context, canonical string, keys 
 			}
 			if scan.URL == canonical && scan.CacheEligible &&
 				scan.CompletedAt != nil && time.Since(*scan.CompletedAt) < scancache.ReportTTL {
+				cacheHits.Add(ctx, 1, metric.WithAttributes(attribute.String("layer", "redis")))
 				return scan, useRedis, nil
 			}
 		}
@@ -216,6 +228,9 @@ func (h scanHandler) findCachedScan(ctx context.Context, canonical string, keys 
 	scan, err := h.store.FindCachedScan(ctx, canonical)
 	if errors.Is(err, db.ErrScanNotFound) {
 		err = nil
+	}
+	if err == nil && scan.ID != "" {
+		cacheHits.Add(ctx, 1, metric.WithAttributes(attribute.String("layer", "postgres")))
 	}
 	return scan, useRedis, err
 }
