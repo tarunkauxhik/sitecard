@@ -369,6 +369,7 @@ jobs:
     if: >-
       github.event_name == 'push' ||
       contains(fromJSON(needs.changes.outputs.areas), 'otel') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'deploy') ||
       contains(fromJSON(needs.changes.outputs.areas), 'workflows')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
@@ -380,6 +381,10 @@ jobs:
       # IP addresses and query strings before export.
       - name: Validate the collector config and test the scrub
         run: bash deploy/otel/scrub_test.sh
+      # Simulated deploys: manifest checks, rollback, the collector config mode under umask 077
+      # and the crash-loop check.
+      - name: Test deploy.sh
+        run: bash deploy/deploy_test.sh
 
   image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

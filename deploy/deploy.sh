@@ -33,6 +33,21 @@ compose() {
     docker compose -p sitecard --env-file /dev/null -f "$config" "$@"
 }
 
+# The collector has no healthcheck (distroless image), so "up --wait" accepts a container that
+# crash-loops. Docker's restart backoff keeps a crashing container in "restarting" most of the
+# time, so ten one-second samples catch it.
+collector_stays_up() {
+  local release=$1 config=$2 state
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 1
+    state=$(compose "$release" "$config" ps --all --format '{{.State}}' otel-collector) || return 1
+    if [[ $state != running ]]; then
+      printf 'otel-collector is not running steadily (state: %s).\n' "${state:-missing}" >&2
+      return 1
+    fi
+  done
+}
+
 # Joins sorted input lines into one space-separated line.
 words() {
   sort | paste -sd ' ' -
@@ -52,6 +67,12 @@ start_release() {
   fi
 
   apps=$(compose "$release" "$config" config --services | grep -Fvx -e postgres -e kafka -e redis | words) || return 1
+  # umask 077 saves the collector config 0600, which the non-root collector cannot read. It holds
+  # no secrets (the auth header is in the env file). Fixing it here also repairs configs saved by
+  # older versions of this script, so rolling back to them works.
+  if [[ -f releases/$release.otel.yaml ]]; then
+    chmod 0644 "releases/$release.otel.yaml" || return 1
+  fi
   if [[ $migrate == migrate ]]; then
     compose "$release" "$config" up -d --wait --wait-timeout 150 --pull never postgres kafka redis &&
       compose "$release" "$config" run --rm --no-deps --pull never --entrypoint /migrate api || return 1
@@ -66,6 +87,7 @@ start_release() {
   fi
   # shellcheck disable=SC2086 # one service name per word
   compose "$release" "$config" up -d --wait --wait-timeout 150 --pull never $apps &&
+    { [[ " $apps " != *" otel-collector "* ]] || collector_stays_up "$release" "$config"; } &&
     body=$(curl --fail --silent --show-error --noproxy '*' --max-time 5 http://127.0.0.1:8090/healthz) &&
     [[ $body == ok ]]
 }

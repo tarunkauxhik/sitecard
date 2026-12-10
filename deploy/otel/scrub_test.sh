@@ -1,31 +1,53 @@
 #!/usr/bin/env bash
 # Proves deploy/otel/collector.yaml with the pinned collector image: the config must validate,
 # and the scrub processor must remove IP addresses and query strings from spans, span events,
-# resources and metric data points before anything is exported.
+# resources and metric data points before anything is exported. The config is mounted as a single
+# file like Compose does in production, with the modes deploy.sh leaves it under umask 077.
 set -euo pipefail
 
 image=otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 out=$(mktemp -d)
 chmod 0777 "$out"
+cfg=$(mktemp -d)
+(umask 077 && cp -- "$here/collector.yaml" "$here/scrub-test.yaml" "$cfg/")
 name=sitecard-otel-scrub-test-$$
 # Git Bash on Windows needs native paths for bind mounts; Linux uses the paths as they are.
 if pwd -W >/dev/null 2>&1; then
   export MSYS_NO_PATHCONV=1
-  here=$(cd -- "$here" && pwd -W)
   out_mount=$(cd -- "$out" && pwd -W)
+  cfg_mount=$(cd -- "$cfg" && pwd -W)
+  linux=
 else
   out_mount=$out
+  cfg_mount=$cfg
+  linux=1
 fi
-trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf -- "$out"' EXIT
+trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf -- "$out" "$cfg"' EXIT
 
 env=(-e OTLP_BACKEND_ENDPOINT=https://otlp.example.com -e 'OTLP_BACKEND_AUTHORIZATION=Basic placeholder')
-docker run --rm "${env[@]}" -v "$here:/etc/sitecard-otel:ro" "$image" validate --config=/etc/sitecard-otel/collector.yaml
+config=(-v "$cfg_mount/collector.yaml:/etc/otelcol-contrib/config.yaml:ro")
+
+# The collector runs as a non-root user, so it cannot read the 0600 file umask 077 produces.
+# Docker Desktop ignores file modes on Windows bind mounts, so this runs on Linux only.
+if [[ -n $linux ]]; then
+  if docker run --rm "${env[@]}" "${config[@]}" "$image" validate --config=/etc/otelcol-contrib/config.yaml \
+      >"$out/denied.log" 2>&1; then
+    printf 'FAIL the collector read a 0600 config, so this test no longer checks file modes\n'
+    exit 1
+  fi
+  grep -q 'permission denied' "$out/denied.log" || { cat "$out/denied.log"; exit 1; }
+  printf 'PASS the collector cannot read a 0600 config\n'
+fi
+# What deploy.sh does before starting the collector.
+chmod 0644 "$cfg/collector.yaml" "$cfg/scrub-test.yaml"
+
+docker run --rm "${env[@]}" "${config[@]}" "$image" validate --config=/etc/otelcol-contrib/config.yaml
 printf 'PASS collector.yaml validates\n'
 
-docker run -d --name "$name" "${env[@]}" -v "$here:/etc/sitecard-otel:ro" -v "$out_mount:/out" \
-  -p 127.0.0.1::4318 "$image" \
-  --config=/etc/sitecard-otel/collector.yaml --config=/etc/sitecard-otel/scrub-test.yaml >/dev/null
+docker run -d --name "$name" "${env[@]}" "${config[@]}" -v "$cfg_mount/scrub-test.yaml:/etc/sitecard-otel/scrub-test.yaml:ro" \
+  -v "$out_mount:/out" -p 127.0.0.1::4318 "$image" \
+  --config=/etc/otelcol-contrib/config.yaml --config=/etc/sitecard-otel/scrub-test.yaml >/dev/null
 port=$(docker port "$name" 4318/tcp | head -n 1 | sed 's/.*://')
 
 traces='{"resourceSpans":[{"resource":{"attributes":[

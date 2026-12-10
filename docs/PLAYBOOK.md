@@ -105,7 +105,7 @@ Every PR runs `changes`, `secrets` (Gitleaks), and `ci-ok`. The `changes` job us
 | `egress-proxy` | `services/egress-proxy/`, root Compose, `deploy/` |
 | `browser-isolation` | `services/chrome/`, proxy and browser-worker inputs, root Compose, `deploy/` |
 | `backup` | `deploy/backup/`, `internal/db/migrations/`, `cmd/migrate/`, root Compose |
-| `otel` | `deploy/otel/`: validates the collector config with the pinned image and runs `scrub_test.sh` |
+| `otel` | `deploy/`: validates the collector config with the pinned image, runs `scrub_test.sh` (including a 0600 config the collector must refuse) and `deploy_test.sh` |
 
 Both isolation jobs run on x64 and ARM64. Buildx loads each test image once, then the scripts
 run Compose with `--no-build`. They import registry cache from GHCR at `sitecard-<image>:buildcache`
@@ -239,8 +239,8 @@ existing `multimodal-rag` site shares nginx with Sitecard.
    sudo usermod -aG docker deploy
    sudo install -d -o deploy -g deploy -m 0750 /opt/sitecard
    ```
-2. After every change to `deploy/deploy.sh`, Tarun copies it to `/opt/sitecard/deploy.sh` by hand
-   and sets owner `deploy` and mode `0755`. CI sends the release SHA to the installed script.
+2. After every change to `deploy/deploy.sh`, Tarun installs it as `/opt/sitecard/deploy.sh` by hand
+   with owner `deploy` and mode `0755` (see "Install deploy.sh from a commit"). CI sends the release SHA to the installed script.
    The separate CI SSH key is an Ed25519 key with an empty passphrase. Its public key is installed
    in `/home/deploy/.ssh/authorized_keys` as a forced command.
    `restrict,command="/opt/sitecard/deploy.sh" ssh-ed25519 AAAA... ci-deploy`
@@ -662,15 +662,18 @@ without `--quiet`, `--services` or `--images`.
 
 **After merging**
 
-The deploy pulls the pinned collector image from Docker Hub. Check that it started without
-warnings and stays under its memory limit:
+The deploy pulls the pinned collector image from Docker Hub. When the merged PR changed
+`deploy/deploy.sh`, install it from the merge commit and rerun the deploy first ("Install
+deploy.sh from a commit"). Then check that the collector runs steadily, started without warnings
+and stays under its memory limit:
 
 ```bash
+sudo -u deploy docker ps --all --filter name=sitecard-otel-collector-1 --format '{{.Status}}'
 sudo -u deploy docker logs --since 10m sitecard-otel-collector-1 2>&1 | grep -c -i -E 'error|warn'
 docker stats --no-stream sitecard-otel-collector-1
 ```
 
-Expect `0`, and memory well under 128 MiB. In the backend, one scan shows as one trace across
+Expect `Up ...` (not `Restarting`), `0`, and memory well under 128 MiB. In the backend, one scan shows as one trace across
 `api`, `worker-fast`, `aggregator` and `ai-reporter` (plus `worker-browser` when browser scans
 are on). Metrics arrive once a minute. `kafka.consumer_group.lag_sum` shows lag per group and
 topic, and `sitecard.worker.last_success` shows when each consumer group last finished a message.
@@ -705,6 +708,36 @@ The api accepts browser calls only from the origins in `ALLOWED_ORIGINS` (`api.e
 deployments on `*.vercel.app` load but cannot start scans. Test the scan flow locally or in
 production.
 
+### Install deploy.sh from a commit
+
+CI runs the `deploy.sh` that is installed on the VM, so the deploy of a merge commit that changes
+the script still runs the old one. After such a merge, install the script from the merge commit and
+deploy that commit again.
+
+1. On the laptop, in Git Bash, get the merge commit and the script's checksum:
+
+   ```bash
+   git fetch origin
+   git rev-parse origin/main
+   git show <merge-sha>:deploy/deploy.sh | sha256sum
+   ```
+
+   Don't save or move the script with PowerShell redirection (`>` or `Out-File`). It writes
+   UTF-16, which bash cannot run.
+2. On the VM, download the script at that commit, check it, install it and deploy:
+
+   ```bash
+   sha=<merge-sha>
+   curl --fail --silent --show-error --max-time 30 -o "$HOME/sitecard-deploy.sh" \
+     "https://raw.githubusercontent.com/tarunkauxhik/sitecard/$sha/deploy/deploy.sh"
+   echo "<sha256-from-step-1>  $HOME/sitecard-deploy.sh" | sha256sum -c -
+   sudo install -o deploy -g deploy -m 0755 "$HOME/sitecard-deploy.sh" /opt/sitecard/deploy.sh
+   sudo -u deploy /opt/sitecard/deploy.sh "$sha"
+   ```
+
+   Expect `OK` from `sha256sum`, then `Deployed Sitecard at <sha>.` If the check reports `FAILED`,
+   stop and install nothing.
+
 ### How a deploy works
 
 1. The forced SSH command supplies `SSH_ORIGINAL_COMMAND`. For a manual run, pass the SHA to
@@ -720,14 +753,18 @@ production.
    `postgres`, `kafka` and `redis` and wait until they are healthy (Kafka creates its topics on start).
    Apply migrations with a one-off `docker compose run --rm --entrypoint /migrate api`. Start
    `api`, `worker-fast`, `aggregator`, `ai-reporter`, `egress-proxy`, `chrome`, `worker-browser` and
-   `otel-collector` with `up -d --wait`, then verify `/healthz` on the VM loopback address.
+   `otel-collector` with `up -d --wait`, then verify `/healthz` on the VM loopback address. The
+   collector config is made readable (`0644`) for the non-root collector first, because the script
+   runs with umask 077. The collector has no healthcheck, so the script then checks its state once a
+   second for 10 seconds and fails the deploy if it is ever not `running` (for example a crash loop).
 4. On success, append `<time> <sha> ok` to `/opt/sitecard/deploys.log`. On failure, restore the last
    recorded successful release and exit 1. A rollback starts the app services of that release's
    manifest, stops the AI reporter if the manifest predates it, and skips migrations.
    A failed first deployment reports that there is no release to restore.
 
 Run `bash deploy/deploy_test.sh` to check SHA validation, manifest checks, step order, rollback,
-and container label enforcement using simulated deploy commands.
+container label enforcement, the collector config mode and the crash-loop check using simulated
+deploy commands. CI runs it in the `otel` job.
 
 **Migration rule:** every migration must work with both the new and previous code (add first, use next
 deploy, remove later), so rollbacks never break.

@@ -7,7 +7,7 @@ receivers:
 
 exporters:
   # Unused locally, but collector.yaml defines it, so it needs a syntactically valid endpoint.
-  otlphttp:
+  otlp_http:
     endpoint: http://127.0.0.1:1
     headers:
       Authorization: unused

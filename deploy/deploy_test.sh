@@ -13,6 +13,11 @@ cat >bin/flock <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
+cat >bin/sleep <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+# Writes --output files the way curl does, so they get deploy.sh's umask 077 (mode 0600).
 cat >bin/curl <<'EOF'
 #!/usr/bin/env bash
 if [[ -n ${FAIL_OTEL_DOWNLOAD:-} && $* == */deploy/otel/collector.yaml* ]]; then
@@ -69,6 +74,9 @@ case "$*" in
       "$registry/sitecard-ai-reporter:${AI_IMAGE_TAG:-$IMAGE_SHA}" \
       postgres:16-alpine apache/kafka:4.4.0 redis:7-alpine otel/opentelemetry-collector-contrib:0.166.0@sha256:0
     ;;
+  'ps --all --format {{.State}} otel-collector')
+    if [[ $IMAGE_SHA == "${COLLECTOR_FAIL_SHA:-}" ]]; then printf 'restarting\n'; else printf 'running\n'; fi
+    ;;
   pull) printf 'pull %s\n' "$IMAGE_SHA" >>calls ;;
   'pull --policy missing') printf 'pull-missing %s\n' "$IMAGE_SHA" >>calls ;;
   'up -d --wait --wait-timeout 150 --pull never postgres kafka redis') printf 'infra %s\n' "$IMAGE_SHA" >>calls ;;
@@ -124,6 +132,16 @@ expect_calls "pull $bad" "infra $bad" "migrate $bad" "up $bad $apps"
 bash deploy.sh "$good" >/dev/null
 expect_calls "pull $good" "infra $good" "migrate $good" "up $good $apps"
 [[ $(awk '{ print $2, $3 }' deploys.log) == "$good ok" ]]
+# The non-root collector must be able to read its config despite umask 077.
+[[ $(stat -c %a "releases/$good.otel.yaml") == 644 ]]
+
+# A crash-looping collector fails the deploy. The rollback also repairs a config that an older
+# deploy.sh saved as 0600.
+chmod 0600 "releases/$good.otel.yaml"
+expect_failure 1 "Sitecard restored to $good." env COLLECTOR_FAIL_SHA="$bad" bash deploy.sh "$bad"
+grep -Fq 'otel-collector is not running steadily (state: restarting).' output || { cat output >&2; exit 1; }
+expect_calls "pull $bad" "infra $bad" "migrate $bad" "up $bad $apps" "pull-missing $good" "up $good $apps"
+[[ $(stat -c %a "releases/$good.otel.yaml") == 644 ]]
 
 # A failed app start rolls back without migrating again. The SSH command wins over $1.
 expect_failure 1 "Sitecard restored to $good." env SSH_ORIGINAL_COMMAND="$bad" FAIL_SHA="$bad" bash deploy.sh "$good"
