@@ -105,6 +105,7 @@ Every PR runs `changes`, `secrets` (Gitleaks), and `ci-ok`. The `changes` job us
 | `egress-proxy` | `services/egress-proxy/`, root Compose, `deploy/` |
 | `browser-isolation` | `services/chrome/`, proxy and browser-worker inputs, root Compose, `deploy/` |
 | `backup` | `deploy/backup/`, `internal/db/migrations/`, `cmd/migrate/`, root Compose |
+| `otel` | `deploy/otel/`: validates the collector config with the pinned image and runs `scrub_test.sh` |
 
 Both isolation jobs run on x64 and ARM64. Buildx loads each test image once, then the scripts
 run Compose with `--no-build`. They import registry cache from GHCR at `sitecard-<image>:buildcache`
@@ -139,6 +140,7 @@ Everything runs natively on Windows. Docker only runs Kafka, Postgres and Redis 
 | `task api` | run the api with live reload (air) on http://127.0.0.1:8090 |
 | `task migrate` | apply the embedded Postgres migrations using `DATABASE_URL` |
 | `task kafka:tail TOPIC=scan.tasks.fast` | print new messages from a local Kafka topic |
+| `task otel` | start the local OpenTelemetry collector and follow the spans and metrics it prints |
 | `task web` | run the web app (Next.js dev server) on http://localhost:3000 |
 | `task test` | run Go tests, contract tests and web unit tests (installs locked npm dependencies) |
 | `task lint` | `go vet` and the web ESLint config (same as CI) |
@@ -152,6 +154,12 @@ Set `DATABASE_URL` and `KAFKA_BROKERS` in PowerShell using the values in `.env.e
 `task migrate` before `task api`. The relay starts when both variables are set. Start `task kafka:tail`
 before submitting a scan to watch it reach Kafka. Set `BLOCKED_IPS` to a comma-separated list of
 IP addresses to block in addition to the built-in policy.
+Telemetry is off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set. To watch traces locally, run
+`task otel` in its own terminal and set `$env:OTEL_EXPORTER_OTLP_ENDPOINT = 'http://127.0.0.1:4318'`
+in the shells that run `task api`, `task worker-fast` and `task aggregator`. The local browser
+worker and AI reporter containers already send to the collector, and drop their data quietly
+when it is not running. One scan's spans share one `Trace ID` in the collector output. Metrics
+print once a minute.
 Set `$env:REDIS_URL = 'redis://127.0.0.1:6379/0'` in the shells that run `task api` and
 `task aggregator` for rate limits and live progress. The local API uses the connection's address
 by default.
@@ -601,6 +609,81 @@ sudo -u deploy docker stop sitecard-ai-reporter-1
 New scans then finish without recommendations, and the pending message disappears after
 45 seconds. The next deploy starts the reporter again.
 
+### OpenTelemetry collector in production
+
+Every app service sends traces and metrics over OTLP/HTTP to `otel-collector:4318` on the
+internal Docker networks. `deploy/compose.prod.yaml` sets the endpoint, the release SHA as
+`service.version`, and `deployment.environment=production`. The collector drops client
+addresses and query strings, adds Kafka consumer lag, and forwards everything to an OTLP backend.
+It publishes no host port. Its only secret is the backend's auth header, and only the collector
+receives that env file. Compose stops with "env file ... not found" until the file exists, so
+create it before merging.
+
+**Keep the auth header unprinted.** As with the reporter's key, never `cat` the file, run
+`docker inspect` or `docker exec ... env` on the collector, or run `docker compose config`
+without `--quiet`, `--services` or `--images`.
+
+**On the VM before merging**
+
+1. As `ubuntu`, create the env file as `deploy` with placeholder values. The command refuses to
+   overwrite an existing file.
+
+   ```bash
+   sudo -u deploy bash <<'BASH'
+   set -euo pipefail -o noclobber
+   umask 077
+   cd /opt/sitecard/env
+   printf '%s\n' 'OTLP_BACKEND_ENDPOINT=https://otlp.example.com' 'OTLP_BACKEND_AUTHORIZATION=' > otel-collector.env
+   BASH
+   ```
+
+2. Open it with `sudo -u deploy nano /opt/sitecard/env/otel-collector.env`. Set
+   `OTLP_BACKEND_ENDPOINT` to the backend's OTLP/HTTP base URL. The collector adds `/v1/traces`
+   and `/v1/metrics`. After `OTLP_BACKEND_AUTHORIZATION=`, type the full `Authorization` header
+   value the backend asks for, such as `Basic <base64 of instance-id:token>` or
+   `Bearer <token>`. Keep values unquoted. Save with Ctrl+O, Enter, then exit with Ctrl+X.
+3. Verify with metadata and counts only:
+
+   ```bash
+   f=/opt/sitecard/env/otel-collector.env
+   sudo -u deploy stat -c '%U %G %a' "$f"
+   sudo -u deploy grep -c '^OTLP_BACKEND_ENDPOINT=https://.' "$f"
+   sudo -u deploy grep -c '^OTLP_BACKEND_AUTHORIZATION=.' "$f"
+   ```
+
+   Expect `deploy deploy 600`, then `1` twice.
+4. Optional: to sample fewer traces, create `/opt/sitecard/env/telemetry.env` (owner `deploy`,
+   mode `0600`) with one line such as `OTEL_TRACES_SAMPLER_ARG=0.25`. All five app services read
+   it. Missing or invalid values sample every trace, which is fine at current traffic. Sampling
+   follows the parent, so a scan's trace is kept or dropped whole.
+5. Copy the updated `deploy/deploy.sh` from the feature branch to `~/sitecard-deploy.sh` and
+   install it with the `sudo install` command in step 3 of "AI reporter in production". It
+   downloads the collector config for each release and expects eleven services.
+
+**After merging**
+
+The deploy pulls the pinned collector image from Docker Hub. Check that it started without
+warnings and stays under its memory limit:
+
+```bash
+sudo -u deploy docker logs --since 10m sitecard-otel-collector-1 2>&1 | grep -c -i -E 'error|warn'
+docker stats --no-stream sitecard-otel-collector-1
+```
+
+Expect `0`, and memory well under 128 MiB. In the backend, one scan shows as one trace across
+`api`, `worker-fast`, `aggregator` and `ai-reporter` (plus `worker-browser` when browser scans
+are on). Metrics arrive once a minute. `kafka.consumer_group.lag_sum` shows lag per group and
+topic, and `sitecard.worker.last_success` shows when each consumer group last finished a message.
+
+**Turn it off fast**
+
+```bash
+sudo -u deploy docker stop sitecard-otel-collector-1
+```
+
+Scans keep working. The services' exporters time out after 5 seconds in the background and drop
+their queued data. The next deploy starts the collector again.
+
 ### Frontend on Vercel
 
 The Vercel project builds `web/` from this GitHub repo. Production follows `main`; every PR gets a
@@ -626,16 +709,18 @@ production.
 
 1. The forced SSH command supplies `SSH_ORIGINAL_COMMAND`. For a manual run, pass the SHA to
    `/opt/sitecard/deploy.sh <sha>`. The script accepts a 40-character hexadecimal commit SHA.
-2. Download `deploy/compose.prod.yaml` from that commit. Check that it renders with the env files,
-   that its services are exactly
-   `aggregator ai-reporter api chrome egress-proxy kafka postgres redis worker-browser worker-fast`,
+2. Download `deploy/compose.prod.yaml` and `deploy/otel/collector.yaml` from that commit. The
+   collector config is saved as `releases/<sha>.otel.yaml`, next to the manifest that references
+   it, so rollbacks and backups find the matching config. Check that the manifest renders with the
+   env files, that its services are exactly
+   `aggregator ai-reporter api chrome egress-proxy kafka otel-collector postgres redis worker-browser worker-fast`,
    and that all seven Sitecard images carry the SHA. Save it as `releases/<sha>.yaml` and pull its images with
    `docker compose -p sitecard`.
 3. Check the `project=sitecard` label on existing containers in the Compose project. Start
    `postgres`, `kafka` and `redis` and wait until they are healthy (Kafka creates its topics on start).
    Apply migrations with a one-off `docker compose run --rm --entrypoint /migrate api`. Start
-   `api`, `worker-fast`, `aggregator`, `ai-reporter`, `egress-proxy`, `chrome` and `worker-browser` with
-   `up -d --wait`, then verify `/healthz` on the VM loopback address.
+   `api`, `worker-fast`, `aggregator`, `ai-reporter`, `egress-proxy`, `chrome`, `worker-browser` and
+   `otel-collector` with `up -d --wait`, then verify `/healthz` on the VM loopback address.
 4. On success, append `<time> <sha> ok` to `/opt/sitecard/deploys.log`. On failure, restore the last
    recorded successful release and exit 1. A rollback starts the app services of that release's
    manifest, stops the AI reporter if the manifest predates it, and skips migrations.
@@ -769,6 +854,7 @@ This proves the encrypted offsite copy and the offline key work together. It nev
 | Backup age private key | offline: password manager plus one offline copy | the VM, git, CI, any cloud storage |
 | Backup bucket access key | `/home/deploy/.config/rclone/rclone.conf` (mode `0600`) | git, env files, logs |
 | Backup ping URLs | `/opt/sitecard/env/backup.env` | git, logs |
+| OTLP backend endpoint and auth header | `/opt/sitecard/env/otel-collector.env` | git, logs, app containers |
 
 Never paste secrets into an AI chat. Never give an AI tool SSH access to the VM.
 
@@ -777,7 +863,7 @@ Never paste secrets into an AI chat. Never give an AI tool SSH access to the VM.
 | Need | Command |
 | --- | --- |
 | What's running | `docker ps --filter label=project=sitecard` |
-| Logs of one service | `docker logs --tail=100 -f sitecard-<service>-1` (`api`, `worker-fast`, `aggregator`, `ai-reporter`, `chrome`, `egress-proxy`, `worker-browser`, `postgres`, `kafka`, `redis`) |
+| Logs of one service | `docker logs --tail=100 -f sitecard-<service>-1` (`api`, `worker-fast`, `aggregator`, `ai-reporter`, `chrome`, `egress-proxy`, `worker-browser`, `otel-collector`, `postgres`, `kafka`, `redis`) |
 | Kafka topics | `docker exec -e KAFKA_HEAP_OPTS=-Xmx128m sitecard-kafka-1 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list` |
 | Consumer lag | `docker exec -e KAFKA_HEAP_OPTS=-Xmx128m sitecard-kafka-1 /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --all-groups` (`LAG` column per partition) |
 | Recent scans | `docker exec sitecard-postgres-1 psql -U sitecard -d sitecard -c 'SELECT id, status, requested_at FROM scans ORDER BY requested_at DESC LIMIT 10'` |

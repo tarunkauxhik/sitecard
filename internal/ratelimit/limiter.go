@@ -3,11 +3,14 @@ package ratelimit
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 const redisTimeout = 100 * time.Millisecond
@@ -83,6 +86,20 @@ func (l *Limiter) ReserveBrowser(ctx context.Context) func(context.Context) erro
 		})
 		return refundErr
 	}
+}
+
+// BrowserQuotaUsed returns the browser slots spent in the current hourly window.
+func (l *Limiter) BrowserQuotaUsed(ctx context.Context) (int64, error) {
+	if l.redis == nil {
+		return 0, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
+	used, err := l.redis.client.Get(ctx, l.redis.prefix+"browser:global").Int64()
+	if errors.Is(err, redis.Nil) {
+		return 0, nil
+	}
+	return used, err
 }
 
 func clientKey(ip netip.Addr) string {

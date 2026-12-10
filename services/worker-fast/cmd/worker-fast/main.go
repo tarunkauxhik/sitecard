@@ -16,6 +16,7 @@ import (
 
 	"github.com/tarunkauxhik/sitecard/internal/bus/kafka"
 	"github.com/tarunkauxhik/sitecard/internal/netguard"
+	"github.com/tarunkauxhik/sitecard/internal/telemetry"
 	"github.com/tarunkauxhik/sitecard/services/worker-fast/internal/worker"
 )
 
@@ -29,9 +30,11 @@ func main() {
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	flushTelemetry := telemetry.Setup(ctx, "worker-fast", logger)
 	go heartbeat(ctx)
 	err := run(ctx, logger, os.Getenv("KAFKA_BROKERS"), os.Getenv("BLOCKED_IPS"))
 	stop()
+	flushTelemetry()
 	if err != nil {
 		logger.Error("worker-fast stopped", "err", err)
 		os.Exit(1)

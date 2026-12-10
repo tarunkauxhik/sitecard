@@ -61,7 +61,9 @@ services:
       net.ipv4.ip_forward: '0'
     environment:
       KAFKA_BROKERS: kafka:29092
-    networks: [cdp, worker-kafka]
+      # Export fails quietly unless the otel profile runs the collector.
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    networks: [cdp, worker-kafka, worker-otel]
     depends_on:
       chrome:
         condition: service_started
@@ -86,6 +88,7 @@ services:
       DATABASE_URL: postgres://sitecard:sitecard_dev@postgres:5432/sitecard?sslmode=disable
       REDIS_URL: redis://redis:6379/0
       KAFKA_BROKERS: kafka:29092
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     networks:
       default:
         gw_priority: 1
@@ -95,6 +98,34 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  # `task otel`: the production collector config with a debug exporter, so spans and metrics
+  # print to `docker compose logs otel-collector`. Go services run on the host and send to
+  # 127.0.0.1:4318 when OTEL_EXPORTER_OTLP_ENDPOINT is set in their shell.
+  otel-collector:
+    profiles: [otel]
+    image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+    command: ["--config=/etc/sitecard-otel/collector.yaml", "--config=/etc/sitecard-otel/local.yaml"]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 0.25
+    mem_limit: 128m
+    sysctls:
+      net.ipv4.ip_forward: '0'
+    volumes:
+      - ./deploy/otel:/etc/sitecard-otel:ro
+    ports:
+      - "127.0.0.1:4318:4318"
+    networks:
+      default:
+        gw_priority: 1
+      worker-kafka:
+      worker-otel:
+    depends_on:
       kafka:
         condition: service_healthy
 
@@ -208,6 +239,10 @@ networks:
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
   worker-kafka:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  worker-otel:
     internal: true
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated

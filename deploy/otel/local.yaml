@@ -1,0 +1,26 @@
+# Local overlay for `task otel`: print spans and metrics to the collector's stdout instead of
+# exporting. Loaded after collector.yaml; pipeline exporter lists replace the production ones.
+receivers:
+  kafka_metrics:
+    # Locally Kafka's container listener is the BROWSER one (kafka:29092).
+    brokers: [kafka:29092]
+
+exporters:
+  # Unused locally, but collector.yaml defines it, so it needs a syntactically valid endpoint.
+  otlphttp:
+    endpoint: http://127.0.0.1:1
+    headers:
+      Authorization: unused
+  debug:
+    verbosity: detailed
+
+service:
+  # The debug exporter prints at info level.
+  telemetry:
+    logs:
+      level: info
+  pipelines:
+    traces:
+      exporters: [debug]
+    metrics:
+      exporters: [debug]

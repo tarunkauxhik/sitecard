@@ -15,6 +15,9 @@ exit 0
 EOF
 cat >bin/curl <<'EOF'
 #!/usr/bin/env bash
+if [[ -n ${FAIL_OTEL_DOWNLOAD:-} && $* == */deploy/otel/collector.yaml* ]]; then
+  exit 22
+fi
 while (($#)); do
   case "$1" in
     --output) : >"$2"; exit ;;
@@ -56,7 +59,7 @@ case "$*" in
     elif [[ $IMAGE_SHA == "${NO_AI_SHA:-}" ]]; then
       printf '%s\n' postgres kafka redis api worker-fast aggregator chrome egress-proxy worker-browser
     else
-      printf '%s\n' postgres kafka redis api worker-fast aggregator chrome egress-proxy worker-browser ai-reporter
+      printf '%s\n' postgres kafka redis api worker-fast aggregator chrome egress-proxy worker-browser ai-reporter otel-collector
     fi
     ;;
   'config --images')
@@ -64,7 +67,7 @@ case "$*" in
       "$registry/sitecard-aggregator:$IMAGE_SHA" "$registry/sitecard-chrome:$IMAGE_SHA" \
       "$registry/sitecard-egress-proxy:$IMAGE_SHA" "$registry/sitecard-worker-browser:$IMAGE_SHA" \
       "$registry/sitecard-ai-reporter:${AI_IMAGE_TAG:-$IMAGE_SHA}" \
-      postgres:16-alpine apache/kafka:4.4.0 redis:7-alpine
+      postgres:16-alpine apache/kafka:4.4.0 redis:7-alpine otel/opentelemetry-collector-contrib:0.166.0@sha256:0
     ;;
   pull) printf 'pull %s\n' "$IMAGE_SHA" >>calls ;;
   'pull --policy missing') printf 'pull-missing %s\n' "$IMAGE_SHA" >>calls ;;
@@ -86,7 +89,7 @@ good=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 bad=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 old=cccccccccccccccccccccccccccccccccccccccc
 old_apps='aggregator api chrome egress-proxy worker-browser worker-fast'
-apps='aggregator ai-reporter api chrome egress-proxy worker-browser worker-fast'
+apps='aggregator ai-reporter api chrome egress-proxy otel-collector worker-browser worker-fast'
 
 expect_failure() {
   local exit_code=$1 message=$2
@@ -144,6 +147,9 @@ expect_calls "pull-missing $good" "up $good $apps"
 expect_failure 1 "Sitecard restored to $good." env AI_IMAGE_TAG="$good" bash deploy.sh "$bad"
 expect_calls "pull-missing $good" "up $good $apps"
 expect_failure 1 "Sitecard restored to $good." env CONFIG_FAIL=1 bash deploy.sh "$bad"
+expect_calls "pull-missing $good" "up $good $apps"
+# The collector config is fetched at the same SHA; without it the release is rejected.
+expect_failure 1 "Sitecard restored to $good." env FAIL_OTEL_DOWNLOAD=1 bash deploy.sh "$bad"
 expect_calls "pull-missing $good" "up $good $apps"
 [[ $(awk '{ print $2, $3 }' deploys.log) == "$good ok" ]]
 

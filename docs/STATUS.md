@@ -186,21 +186,41 @@ Done:
   as they return, an issued grade with its report ID, a share link, and evidence with passing
   findings collapsed. The routes keep the existing content security policy and rendering checks.
 
+- Step 5 observability part 1 (tracing and metrics) is implemented on `feat/otel`. Every service
+  exports OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and installs nothing when it is
+  unset. Export is batch-only with bounded queues and 5 s timeouts, metrics go out every 60 s, and
+  each service flushes for up to 3 s on shutdown. Sampling is parent-based, with the root ratio set
+  by `OTEL_TRACES_SAMPLER_ARG` (default 1). Migration 00007 stores the W3C `traceparent` in each
+  outbox row. The relay continues that trace, the Kafka adapters write and read it in record
+  headers, and the deadline sweeper reuses the task row's trace, so one scan is one trace from
+  `POST /v1/scans` to the AI report. Spans cover HTTP routes, outbox publish, Kafka consume,
+  each check, aggregation, the AI report and the LLM call (attempts, repairs, failure categories,
+  tokens and source, with no content, model name or endpoint). Metrics cover scan duration by
+  status, submissions by result, cache hits by layer, rate-limit rejections, browser quota used,
+  outbox backlog and oldest age, DLQ messages, check durations, AI source counts and latency, and
+  a last-success time per consumer group. `deploy/otel/collector.yaml` runs in production as
+  `otel-collector` (pinned by digest, 128 MB, no ports), scrubs IPs and query strings, adds
+  Kafka consumer lag, and forwards to the OTLP backend in `otel-collector.env`. `task otel` runs
+  it locally with a debug exporter. No alerting yet.
+
 Next:
 
-1. Run `npm run eval -- --check` from `services/ai-reporter` with the configured model. Review
+1. Before merging `feat/otel`, create `otel-collector.env` on the VM and install the new
+   `deploy.sh` (`PLAYBOOK.md` section 6, "OpenTelemetry collector in production"). After the
+   merge, check the collector logs and memory, and that one scan shows as one trace in the backend.
+2. Run `npm run eval -- --check` from `services/ai-reporter` with the configured model. Review
    the outcomes and pass bar in `PLAN.md` section 9 before turning `LLM_ENABLED` on.
-2. Before merging `feat/ai-prod`, create `ai-reporter.env` on the VM and install the new
+3. Before merging `feat/ai-prod`, create `ai-reporter.env` on the VM and install the new
    `deploy.sh` (`PLAYBOOK.md` section 6, "AI reporter in production"). After the merge, make the
    `sitecard-ai-reporter` package public if the pull fails, and check `"llm":"off"`. Turn the LLM
    on later with the same section.
-3. Run stage A of the browser rollout from `PLAYBOOK.md` section 6 on the VM, then stage B, and
+4. Run stage A of the browser rollout from `PLAYBOOK.md` section 6 on the VM, then stage B, and
    verify that a real scan shows Performance and the screenshot.
-4. Implement queue position from `PLAN.md` section 11.
-5. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
+5. Implement queue position from `PLAN.md` section 11.
+6. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
    `PLAYBOOK.md` section 6, VM setup step 9.
-6. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
-7. After merging `feat/backups`, set up age, rclone, the env file and the timers on the VM
+7. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
+8. After merging `feat/backups`, set up age, rclone, the env file and the timers on the VM
    (`PLAYBOOK.md` section 6, "Backups"). Run both services once by hand, then enable the timers.
 
 Open problems:
@@ -208,9 +228,16 @@ Open problems:
 - All services share one Postgres user (`sitecard`, the database owner). Give api, aggregator and
   migrate their own roles with the least rights they need, together with Redis ACLs.
 - The worker heartbeat proves the process is alive, not that Kafka polling makes progress.
+  `sitecard.worker.last_success` now shows progress in telemetry, but healthchecks still use the
+  heartbeat.
 - Kafka and Postgres images are pinned by tag, not digest.
 - Vercel preview deployments (`*.vercel.app`) are not in `ALLOWED_ORIGINS`, so they cannot start
   scans.
+- Container memory limits now total about 4.03 GB, just over the ~4 GB budget, after adding the
+  128 MB collector. Trim another limit or raise the budget after watching `docker stats` in
+  production.
+- Telemetry has no alerts yet. Alert on `sitecard.worker.last_success` age, consumer lag, outbox
+  oldest age, DLQ messages and scan duration in observability part 2.
 
 Verification (2026-12-07), `feat/tls-check`. `task test` with local Postgres, Kafka, and Redis,
 `task lint`, and the web production build passed. A local scan of `github.com` reached `done`
@@ -424,3 +451,19 @@ backup and restore against Docker Postgres passed in about 1 s. The wrong-versio
 empty-scans cases each exited 1 and left no container behind. shellcheck, actionlint and
 `systemd-analyze calendar` passed. `task test` and `task lint` cover no shell scripts; see the PR
 for their results. Removed leftover merge markers from the end of this file.
+
+Observability part 1 (2026-12-11), `feat/otel`. `task test` (Go with disposable Postgres and
+local Kafka and Redis, contracts 4, web 78, worker-browser 16, ai-reporter 85, none skipped),
+`task lint`, `bash deploy/deploy_test.sh`, shellcheck, actionlint and
+`bash deploy/otel/scrub_test.sh` passed. The scrub test reported 17 failures when the scrub
+processor was taken out of the pipelines. The new integration tests check that a traceparent
+written to an outbox row reaches the Kafka consumer's span through the real relay and broker. They
+also check that, with an unreachable collector, a scan completes on the result and deadline paths
+within 2 s, that both completion rows carry the request's trace, and that flush returns within its
+timeout. The TS tests run the reporter and browser worker handlers against an unreachable
+collector, and check that trace context survives awaits and reaches published results. A local
+smoke run with `task otel` and the api, worker-fast and aggregator on the host took a scan of
+`example.com` with a secret query string to `done`. All 12 of its spans were in one trace, including
+both outbox publishes. The collector output had no query string, IP address or hostname. Kafka
+consumer lag and the new `sitecard.*` metrics arrived on the 60 s interval. The TS services were
+not run in containers against the local collector. Nothing was run on the VM.

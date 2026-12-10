@@ -16,6 +16,7 @@ import (
 	"github.com/tarunkauxhik/sitecard/internal/db"
 	"github.com/tarunkauxhik/sitecard/internal/progress"
 	"github.com/tarunkauxhik/sitecard/internal/scancache"
+	"github.com/tarunkauxhik/sitecard/internal/telemetry"
 	"github.com/tarunkauxhik/sitecard/services/aggregator/internal/aggregator"
 )
 
@@ -30,9 +31,11 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	flushTelemetry := telemetry.Setup(ctx, "aggregator", logger)
 	go heartbeat(ctx)
 	err := run(ctx, logger, os.Getenv("DATABASE_URL"), os.Getenv("KAFKA_BROKERS"), os.Getenv("REDIS_URL"))
 	stop()
+	flushTelemetry()
 	if err != nil {
 		logger.Error("aggregator stopped", "err", err)
 		os.Exit(1)

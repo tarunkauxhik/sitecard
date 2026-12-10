@@ -1,0 +1,13 @@
+# Overlay for scrub_test.sh: keep the production receivers and processors for OTLP, write the
+# result to a file, and skip Kafka.
+exporters:
+  file:
+    path: /out/telemetry.json
+
+service:
+  pipelines:
+    traces:
+      exporters: [file]
+    metrics:
+      receivers: [otlp]
+      exporters: [file]

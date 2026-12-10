@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { markSuccess, tracer } from './telemetry.ts';
 import { assertResult, parseTask } from './contracts.ts';
 import type { Result } from './contracts.ts';
 import { siteFailure } from './findings.ts';
@@ -29,6 +30,7 @@ export async function processRecord(value: Buffer | null, delivery: Delivery, sc
   let results: Result[] | undefined;
   let published = 0;
   const retryDelays = [100, 400, 1600];
+  let succeeded = false;
   function logDuration() {
     const durationMs = Math.round(performance.now() - started);
     console.log(JSON.stringify({ msg: 'browser scan duration', scan_id: scanID, duration_ms: durationMs }));
@@ -38,7 +40,18 @@ export async function processRecord(value: Buffer | null, delivery: Delivery, sc
   for (let attempt = 0; ; attempt++) {
     try {
       if (!results) {
-        const outcome = deadline <= Date.now() ? siteFailure('timeout') : await scan(task.url, deadline);
+        // The span carries the scan ID and statuses, never the scanned URL.
+        const outcome = await tracer.startActiveSpan('check perf+screenshot',
+          { attributes: { 'sitecard.scan_id': scanID } }, async (span) => {
+            try {
+              const result = deadline <= Date.now() ? siteFailure('timeout') : await scan(task.url, deadline);
+              span.setAttributes({ 'sitecard.check.perf.status': result.perf.status,
+                'sitecard.check.screenshot.status': result.screenshot.status });
+              return result;
+            } finally {
+              span.end();
+            }
+          });
         const durationMs = logDuration();
         results = (['perf', 'screenshot'] as const).map((check) => ({
           ...outcome[check], version: 1, scan_id: scanID, check, duration_ms: durationMs,
@@ -49,6 +62,7 @@ export async function processRecord(value: Buffer | null, delivery: Delivery, sc
         await delivery.publish(results[published]);
         published++;
       }
+      succeeded = true;
       break;
     } catch {
       const delay = retryDelays[attempt];
@@ -61,4 +75,5 @@ export async function processRecord(value: Buffer | null, delivery: Delivery, sc
     }
   }
   await delivery.commit();
+  if (succeeded) markSuccess();
 }

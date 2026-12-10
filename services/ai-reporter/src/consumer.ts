@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
+import { markSuccess } from './telemetry.ts';
 
 // Keep the fields and terminal statuses aligned with contracts/completed.schema.json.
 const completedSchema = z.object({
@@ -26,9 +27,11 @@ export async function processRecord(value: Buffer | null, delivery: Delivery,
     return;
   }
   const retryDelays = [100, 400, 1600];
+  let succeeded = false;
   for (let attempt = 0; ; attempt++) {
     try {
       await work(completion);
+      succeeded = true;
       break;
     } catch {
       const delay = retryDelays[attempt];
@@ -40,4 +43,5 @@ export async function processRecord(value: Buffer | null, delivery: Delivery,
     }
   }
   await delivery.commit();
+  if (succeeded) markSuccess();
 }

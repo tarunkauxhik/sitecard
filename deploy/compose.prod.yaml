@@ -11,6 +11,12 @@ x-sitecard: &sitecard
     project: sitecard
   restart: unless-stopped
 
+# Every app service sends traces and metrics to the collector. OTEL_TRACES_SAMPLER_ARG (0 to 1,
+# default 1) can go in the optional telemetry.env to sample fewer traces.
+x-telemetry: &telemetry
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  OTEL_RESOURCE_ATTRIBUTES: service.version=${IMAGE_SHA:?set IMAGE_SHA to the release SHA},deployment.environment=production
+
 services:
   postgres:
     <<: *sitecard
@@ -153,7 +159,10 @@ services:
     image: ghcr.io/tarunkauxhik/sitecard-api:${IMAGE_SHA:?set IMAGE_SHA to the release SHA}
     env_file:
       - ${SITECARD_ENV_DIR:-/opt/sitecard/env}/api.env
+      - path: ${SITECARD_ENV_DIR:-/opt/sitecard/env}/telemetry.env
+        required: false
     environment:
+      <<: *telemetry
       API_ADDR: 0.0.0.0:8090
       KAFKA_BROKERS: kafka:9092
     ports:
@@ -180,7 +189,10 @@ services:
     image: ghcr.io/tarunkauxhik/sitecard-worker-fast:${IMAGE_SHA:?set IMAGE_SHA to the release SHA}
     env_file:
       - ${SITECARD_ENV_DIR:-/opt/sitecard/env}/worker-fast.env
+      - path: ${SITECARD_ENV_DIR:-/opt/sitecard/env}/telemetry.env
+        required: false
     environment:
+      <<: *telemetry
       KAFKA_BROKERS: kafka:9092
     tmpfs:
       - /tmp:mode=1777
@@ -203,7 +215,10 @@ services:
     image: ghcr.io/tarunkauxhik/sitecard-aggregator:${IMAGE_SHA:?set IMAGE_SHA to the release SHA}
     env_file:
       - ${SITECARD_ENV_DIR:-/opt/sitecard/env}/aggregator.env
+      - path: ${SITECARD_ENV_DIR:-/opt/sitecard/env}/telemetry.env
+        required: false
     environment:
+      <<: *telemetry
       KAFKA_BROKERS: kafka:9092
     tmpfs:
       - /tmp:mode=1777
@@ -232,7 +247,10 @@ services:
     env_file:
       - path: ${SITECARD_ENV_DIR:-/opt/sitecard/env}/ai-reporter.env
         format: raw
+      - path: ${SITECARD_ENV_DIR:-/opt/sitecard/env}/telemetry.env
+        required: false
     environment:
+      <<: *telemetry
       KAFKA_BROKERS: kafka:9092
     networks:
       internal:
@@ -348,9 +366,15 @@ services:
     tmpfs:
       - /tmp:mode=1777
     dns: [127.0.0.1]
+    env_file:
+      - path: ${SITECARD_ENV_DIR:-/opt/sitecard/env}/telemetry.env
+        required: false
     environment:
+      <<: *telemetry
       KAFKA_BROKERS: kafka:29092
-    networks: [cdp, worker-kafka]
+    # worker-otel reaches only the collector, so the worker still has no route to the internet,
+    # the app services or the databases.
+    networks: [cdp, worker-kafka, worker-otel]
     sysctls:
       net.ipv4.ip_forward: '0'
     mem_limit: 256m
@@ -375,6 +399,42 @@ services:
       timeout: 5s
       start_period: 10s
       retries: 3
+
+  otel-collector:
+    <<: *sitecard
+    # Pinned by digest; bump both the tag and the digest together (see deploy/otel/scrub_test.sh).
+    image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+    init: true
+    cap_drop: [ALL]
+    pids_limit: 64
+    # OTLP_BACKEND_ENDPOINT and OTLP_BACKEND_AUTHORIZATION for the OTLP backend.
+    env_file:
+      - ${SITECARD_ENV_DIR:-/opt/sitecard/env}/otel-collector.env
+    configs:
+      - source: otel-collector
+        target: /etc/otelcol-contrib/config.yaml
+    # No published ports: services reach OTLP on 4318 over internal and worker-otel only.
+    # egress carries the export to the backend.
+    networks:
+      internal:
+      worker-otel:
+      egress:
+        gw_priority: 1
+    sysctls:
+      net.ipv4.ip_forward: '0'
+    # memory_limiter in collector.yaml refuses data at 100 MiB, below this limit.
+    mem_limit: 128m
+    cpus: 0.25
+    depends_on:
+      kafka:
+        condition: service_healthy
+    # The image is distroless (no shell or HTTP client), so it has no healthcheck command.
+
+configs:
+  otel-collector:
+    # deploy.sh saves deploy/otel/collector.yaml from the release commit next to the release
+    # manifest, so every compose command on releases/<sha>.yaml finds the matching config.
+    file: ./${IMAGE_SHA:?set IMAGE_SHA to the release SHA}.otel.yaml
 
 networks:
   internal:
@@ -404,6 +464,13 @@ networks:
       config:
         # Outside Docker's default pools, so it cannot collide with another project's network.
         - subnet: 10.254.0.0/24
+    labels:
+      project: sitecard
+
+  worker-otel:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
     labels:
       project: sitecard
 

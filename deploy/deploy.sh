@@ -19,7 +19,7 @@ if ! flock -w 120 9; then
 fi
 
 registry=ghcr.io/tarunkauxhik
-expected_services='aggregator ai-reporter api chrome egress-proxy kafka postgres redis worker-browser worker-fast'
+expected_services='aggregator ai-reporter api chrome egress-proxy kafka otel-collector postgres redis worker-browser worker-fast'
 expected_images="$registry/sitecard-aggregator:$sha $registry/sitecard-ai-reporter:$sha $registry/sitecard-api:$sha $registry/sitecard-chrome:$sha $registry/sitecard-egress-proxy:$sha $registry/sitecard-worker-browser:$sha $registry/sitecard-worker-fast:$sha"
 last_ok=
 if [[ -f deploys.log ]]; then
@@ -76,6 +76,9 @@ trap 'rm -f -- "$manifest"' EXIT
 
 if curl --fail --silent --show-error --connect-timeout 5 --max-time 30 \
     --output "$manifest" "https://raw.githubusercontent.com/tarunkauxhik/sitecard/$sha/deploy/compose.prod.yaml" &&
+    # The manifest references the collector config as ./<sha>.otel.yaml, next to itself.
+    curl --fail --silent --show-error --connect-timeout 5 --max-time 30 \
+      --output "releases/$sha.otel.yaml" "https://raw.githubusercontent.com/tarunkauxhik/sitecard/$sha/deploy/otel/collector.yaml" &&
     compose "$sha" "$manifest" config --quiet &&
     services=$(compose "$sha" "$manifest" config --services | words) &&
     [[ $services == "$expected_services" ]] &&

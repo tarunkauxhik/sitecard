@@ -54,14 +54,16 @@ Other projects already run on this VM. Sitecard must never break them.
 **Sitecard rules on the VM**
 - Lives in `/opt/sitecard`, Docker Compose project name `sitecard`, owned by user `deploy`.
 - The production manifest runs `api`, `worker-fast`, `aggregator`, `ai-reporter`, `chrome`, `egress-proxy`, `worker-browser`,
-  `postgres`, `kafka` and `redis` from `deploy/compose.prod.yaml`. Only the API publishes a port
+  `otel-collector`, `postgres`, `kafka` and `redis` from `deploy/compose.prod.yaml`. Only the API publishes a port
   (`127.0.0.1:8090`). The app containers share an `internal: true` network. The `api`, `worker-fast`
   and `ai-reporter` also join `egress`. The browser stack uses its own internal networks: `browser`
   (Chrome and the proxy), `cdp` (Chrome and the worker) and `worker-kafka` (Kafka and the worker),
   each with an isolated gateway. Kafka's `BROWSER` listener on `kafka:29092` is bound to Kafka's
-  `worker-kafka` address. Memory limits add up to about 3.9 GB of the ~4 GB budget (Chrome 1.2 GB,
-  Kafka 1 GB, Postgres 512 MB, `worker-browser` and Redis 256 MB each, `ai-reporter` 192 MB,
-  the rest 128 MB each).
+  `worker-kafka` address. `worker-otel` links only `worker-browser` and `otel-collector`. The
+  collector also joins `internal` and `egress` to export to the OTLP backend. Memory limits add up
+  to about 4.03 GB, just over the ~4 GB budget (Chrome 1.2 GB, Kafka 1 GB, Postgres 512 MB,
+  `worker-browser` and Redis 256 MB each, `ai-reporter` 192 MB, the rest including
+  `otel-collector` 128 MB each).
   Set CPU and memory limits on every new container.
 - Secrets live in `/opt/sitecard/env/<service>.env` (owner `deploy`, mode 600), never in git. The
   VM public IP is kept out of git too (it is in `BLOCKED_IPS` in those files) because Cloudflare

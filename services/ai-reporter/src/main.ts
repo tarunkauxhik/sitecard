@@ -1,3 +1,5 @@
+// First import: telemetry must be set up before other modules create spans or instruments.
+import { flushTelemetry } from './telemetry.ts';
 import { Pool } from 'pg';
 import { consume } from './kafka.ts';
 import { llmFromEnv } from './llm.ts';
@@ -25,6 +27,7 @@ async function main(env: NodeJS.ProcessEnv) {
   } finally {
     redis.close();
     await pool.end();
+    await flushTelemetry?.();
   }
 }
 

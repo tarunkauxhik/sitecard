@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/tarunkauxhik/sitecard/internal/scoring"
+	"github.com/tarunkauxhik/sitecard/internal/telemetry"
 )
 
 type CheckResult struct {
@@ -37,6 +38,7 @@ func (s *Store) RecordResult(ctx context.Context, scanID string, result CheckRes
 
 	var saved bool
 	var completed string
+	var took time.Duration
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var id, status string
 		var expected []string
@@ -70,7 +72,8 @@ func (s *Store) RecordResult(ctx context.Context, scanID string, result CheckRes
 		}
 		if received == len(expected) {
 			completed = completionStatus(ok, received)
-			return completeScan(ctx, tx, id, completed)
+			took, err = completeScan(ctx, tx, id, completed)
+			return err
 		}
 		if status == "queued" {
 			if _, err := tx.Exec(ctx, `UPDATE scans SET status = 'running' WHERE id = $1::text::uuid`, id); err != nil {
@@ -85,6 +88,9 @@ func (s *Store) RecordResult(ctx context.Context, scanID string, result CheckRes
 	if err != nil {
 		return false, "", err
 	}
+	if completed != "" {
+		recordCompletion(ctx, completed, took)
+	}
 	return saved, completed, nil
 }
 
@@ -96,6 +102,7 @@ func (s *Store) SweepExpired(ctx context.Context, afterCommit func(id, status st
 			return err
 		}
 		for _, scan := range completed {
+			recordCompletion(ctx, scan.status, scan.took)
 			afterCommit(scan.id, scan.status)
 		}
 		if len(completed) < batchSize {
@@ -104,7 +111,10 @@ func (s *Store) SweepExpired(ctx context.Context, afterCommit func(id, status st
 	}
 }
 
-type sweptScan struct{ id, status string }
+type sweptScan struct {
+	id, status string
+	took       time.Duration
+}
 
 func (s *Store) sweepExpiredBatch(ctx context.Context, batchSize int) ([]sweptScan, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
@@ -132,10 +142,11 @@ func (s *Store) sweepExpiredBatch(ctx context.Context, batchSize int) ([]sweptSc
 			if hasOK {
 				status = "partial"
 			}
-			if err := completeScan(ctx, tx, id, status); err != nil {
+			took, err := completeScan(ctx, tx, id, status)
+			if err != nil {
 				return err
 			}
-			completed = append(completed, sweptScan{id, status})
+			completed = append(completed, sweptScan{id, status, took})
 		}
 		return nil
 	})
@@ -157,23 +168,28 @@ func completionStatus(ok, received int) string {
 }
 
 // Both callers hold the scan row lock until the status, report, and outbox row commit together.
-func completeScan(ctx context.Context, tx pgx.Tx, id, status string) error {
-	var completedAt time.Time
+// It returns how long the scan took from request to completion.
+func completeScan(ctx context.Context, tx pgx.Tx, id, status string) (time.Duration, error) {
+	var completedAt, requestedAt time.Time
 	if err := tx.QueryRow(ctx, `UPDATE scans SET status = $2, completed_at = statement_timestamp()
-		WHERE id = $1::text::uuid RETURNING completed_at`, id, status).Scan(&completedAt); err != nil {
-		return &queryError{"complete scan", err}
+		WHERE id = $1::text::uuid RETURNING completed_at, requested_at`, id, status).Scan(&completedAt, &requestedAt); err != nil {
+		return 0, &queryError{"complete scan", err}
 	}
 	if err := insertReport(ctx, tx, id); err != nil {
-		return err
+		return 0, err
 	}
 	payload, err := marshalCompleted(id, status, completedAt)
 	if err != nil {
-		return fmt.Errorf("encode scan completion: %w", err)
+		return 0, fmt.Errorf("encode scan completion: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO outbox (topic, key, payload) VALUES ('scan.completed', $1, $2)`, id, payload); err != nil {
-		return &queryError{"insert completion outbox row", err}
+	// The deadline sweeper has no trace in ctx, so it continues the trace stored with the scan's
+	// task row. Task rows outlive the scan deadline by about a day before pruning.
+	if _, err := tx.Exec(ctx, `INSERT INTO outbox (topic, key, payload, traceparent) VALUES ('scan.completed', $1, $2,
+		COALESCE(NULLIF($3, ''), (SELECT traceparent FROM outbox WHERE key = $1 AND topic LIKE 'scan.tasks.%' ORDER BY id LIMIT 1)))`,
+		id, payload, telemetry.Traceparent(ctx)); err != nil {
+		return 0, &queryError{"insert completion outbox row", err}
 	}
-	return nil
+	return completedAt.Sub(requestedAt), nil
 }
 
 func insertReport(ctx context.Context, tx pgx.Tx, id string) error {
