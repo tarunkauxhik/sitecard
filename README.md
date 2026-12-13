@@ -10,3 +10,4 @@ Work in progress. Live: https://viratkohli.tech
 - Where we are now: [docs/STATUS.md](docs/STATUS.md)
 - Production dashboard: [screenshot (placeholder)](docs/images/dashboard.png)
 - [Security model and verification](docs/SECURITY.md)
+- [Load test results and limits](docs/LOADTEST.md)

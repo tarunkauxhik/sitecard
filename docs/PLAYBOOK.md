@@ -97,7 +97,7 @@ Every PR runs `changes`, `secrets` (Gitleaks), and `ci-ok`. The `changes` job us
 
 | PR check | Other paths that trigger it |
 | --- | --- |
-| `go` | Go sources and modules, `cmd/`, `internal/`, `pkg/`, Go service directories, `contracts/`, root Compose and Docker ignore file. Also `deploy/grafana/`, `deploy/otel/collector.yaml` and the TypeScript services' `src/`, because `go test ./deploy/grafana` checks that every dashboard query reads a metric the code emits |
+| `go` | Go sources and modules, `cmd/`, `internal/`, `pkg/`, Go service directories, `contracts/`, root Compose and Docker ignore file. Also the TypeScript services' `src/`, because `go test ./deploy/grafana` checks that every dashboard query reads a metric the code emits, and every Dockerfile, `deploy/`, `services/egress-proxy/`, `services/chrome/` and `loadtest/`, because `internal/ssrftest` checks that nothing in production refers to the load test build |
 | `contracts` | `contracts/` |
 | `web` | `web/`, `contracts/`, `.nvmrc` |
 | `worker-browser` | `services/worker-browser/`, `contracts/`, `.nvmrc`, root Docker ignore file |
@@ -106,6 +106,7 @@ Every PR runs `changes`, `secrets` (Gitleaks), and `ci-ok`. The `changes` job us
 | `browser-isolation` | `services/chrome/`, proxy and browser-worker inputs, root Compose, `deploy/` |
 | `backup` | `deploy/backup/`, `internal/db/migrations/`, `cmd/migrate/`, root Compose |
 | `otel` | `deploy/`: validates the collector config with the pinned image, runs `scrub_test.sh` (including a 0600 config the collector must refuse) and `deploy_test.sh` |
+| `loadtest` | `loadtest/`, `internal/netguard/`, `internal/ratelimit/`, `services/egress-proxy/`, root Compose: tests the `loadtest` build tag and the runner, and builds the load test images. It runs no load |
 
 Both isolation jobs run on x64 and ARM64. Buildx loads each test image once, then the scripts
 run Compose with `--no-build`. They import registry cache from GHCR at `sitecard-<image>:buildcache`
@@ -142,6 +143,7 @@ Everything runs natively on Windows. Docker only runs Kafka, Postgres and Redis 
 | `task kafka:tail TOPIC=scan.tasks.fast` | print new messages from a local Kafka topic |
 | `task otel` | start the local OpenTelemetry collector and follow the spans and metrics it prints |
 | `task web` | run the web app (Next.js dev server) on http://localhost:3000 |
+| `task loadtest` | load test an isolated local stack and rewrite the results in [LOADTEST.md](LOADTEST.md) (about an hour; `task loadtest -- --smoke` takes about 7 minutes and only prints them) |
 | `task test` | run Go tests, contract tests and web unit tests (installs locked npm dependencies) |
 | `task lint` | `go vet` and the web ESLint config (same as CI) |
 
@@ -784,7 +786,8 @@ deploy that commit again.
    `docker compose -p sitecard`.
 3. Check the `project=sitecard` label on existing containers in the Compose project. Start
    `postgres`, `kafka` and `redis` and wait until they are healthy (Kafka creates its topics on start).
-   Apply migrations with a one-off `docker compose run --rm --entrypoint /migrate api`. Start
+   Apply migrations with a one-off `docker compose run --rm -T --entrypoint /migrate api`. Every Compose
+   command gets an empty stdin, so the script also works from an interactive terminal. Start
    `api`, `worker-fast`, `aggregator`, `ai-reporter`, `egress-proxy`, `chrome`, `worker-browser` and
    `otel-collector` with `up -d --wait`, then verify `/healthz` on the VM loopback address. The
    collector config is made readable (`0644`) for the non-root collector first, because the script

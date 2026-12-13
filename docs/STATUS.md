@@ -211,6 +211,12 @@ Done:
   dashboard reads start at zero, so the first event after a restart is counted.
   `go test ./deploy/grafana` fails on a query that reads a metric the code doesn't emit. No alerting.
 
+- Step 5 load test is on `feat/loadtest`, with a partial run. `task loadtest` runs k6 against an
+  isolated local stack. The instant target kept up at 1,800 scans/min (120 s hold), where the outbox
+  relay and Kafka's 1 CPU limit it. The 500 ms target has smoke numbers only: about 120/min, limited
+  by worker-fast handling one task at a time. [LOADTEST.md](LOADTEST.md) lists what was cut short.
+  `deploy.sh` no longer hangs in an interactive terminal.
+
 Next:
 
 1. After merging `fix/otel-config-reload`, install `deploy.sh` from the merge commit and deploy that
@@ -233,9 +239,16 @@ Next:
    (`PLAYBOOK.md` section 6, "Backups"). Run both services once by hand, then enable the timers.
 9. After merging and deploying `feat/dashboard`, import the dashboard (`PLAYBOOK.md` section 6,
    "Grafana dashboard") and replace the placeholder `docs/images/dashboard.png`.
+10. After merging `feat/loadtest`, install `deploy.sh` from the merge commit (`PLAYBOOK.md` section 6).
+11. Run `task loadtest` to the end (about an hour) to replace the partial numbers.
 
 Open problems:
 
+- worker-fast handles one task at a time, so slow sites limit it to roughly 120 scans/min.
+- A duplicate request can start a second scan of a URL if the first finishes while the request is
+  being handled (`LOADTEST.md`, "Known race").
+- With Kafka limited to 1 CPU on an empty volume, the topic setup hook hit its 90 s timeout on the
+  laptop. Production has the same limit, so check it before recreating the Kafka volume.
 - All services share one Postgres user (`sitecard`, the database owner). Give api, aggregator and
   migrate their own roles with the least rights they need, together with Redis ACLs.
 - The worker heartbeat proves the process is alive, not that Kafka polling makes progress.
