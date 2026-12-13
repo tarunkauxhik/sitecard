@@ -193,7 +193,7 @@ Done:
   by `OTEL_TRACES_SAMPLER_ARG` (default 1). Migration 00007 stores the W3C `traceparent` in each
   outbox row. The relay continues that trace, the Kafka adapters write and read it in record
   headers, and the deadline sweeper reuses the task row's trace, so one scan is one trace from
-  `POST /v1/scans` to the AI report. Spans cover HTTP routes, outbox publish, Kafka consume,
+  `POST /v1/scans` to the AI report. Spans cover HTTP routes except `/healthz`, outbox publish, Kafka consume,
   each check, aggregation, the AI report and the LLM call (attempts, repairs, failure categories,
   tokens and source, with no content, model name or endpoint). Metrics cover scan duration by
   status, submissions by result, cache hits by layer, rate-limit rejections, browser quota used,
@@ -483,4 +483,6 @@ non-root image cannot read the 0600 file. That check passed in a Linux container
 passed under Git Bash, where Docker Desktop ignores file modes. The exporter `otlphttp` is renamed
 to `otlp_http`: collector 0.166 warned about the old alias twice at startup and warns about
 nothing now. `validate` passes for the production and local configs. shellcheck and actionlint
-passed.
+passed. The api no longer starts a span for `/healthz`, which the
+container healthcheck calls every few seconds. It is the only health route in any service.
+`TestHealthzHasNoSpan` failed before the change and passes now.

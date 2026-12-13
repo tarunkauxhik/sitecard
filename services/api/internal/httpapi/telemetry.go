@@ -30,6 +30,12 @@ func countSubmission(ctx context.Context, result string) {
 // caller must not choose the trace a scan joins.
 func withTracing(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The container healthcheck calls this every few seconds and would flood the traces.
+		// Add any new health or readiness route here.
+		if r.URL.Path == "/healthz" {
+			next.ServeHTTP(w, r)
+			return
+		}
 		ctx, span := telemetry.Tracer().Start(r.Context(), "HTTP "+r.Method, trace.WithSpanKind(trace.SpanKindServer))
 		defer span.End()
 		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
