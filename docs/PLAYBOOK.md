@@ -757,14 +757,19 @@ deploy that commit again.
    collector config is made readable (`0644`) for the non-root collector first, because the script
    runs with umask 077. The collector has no healthcheck, so the script then checks its state once a
    second for 10 seconds and fails the deploy if it is ever not `running` (for example a crash loop).
+   Compose ignores changes to a config file's content, so `deploy.sh` passes its sha256 as a label on
+   `otel-collector`. A changed config recreates the collector, and an unchanged one leaves it running.
+   An unchanged collector keeps using the config file of the release that created it, so don't delete
+   old `releases/*.otel.yaml` files by hand.
 4. On success, append `<time> <sha> ok` to `/opt/sitecard/deploys.log`. On failure, restore the last
    recorded successful release and exit 1. A rollback starts the app services of that release's
    manifest, stops the AI reporter if the manifest predates it, and skips migrations.
    A failed first deployment reports that there is no release to restore.
 
 Run `bash deploy/deploy_test.sh` to check SHA validation, manifest checks, step order, rollback,
-container label enforcement, the collector config mode and the crash-loop check using simulated
-deploy commands. CI runs it in the `otel` job.
+container label enforcement, the collector config mode, the config hash and the crash-loop check
+using simulated deploy commands. With Docker Compose installed, it also checks on the real manifest
+that the collector's service hash changes only with its config. CI runs it in the `otel` job.
 
 **Migration rule:** every migration must work with both the new and previous code (add first, use next
 deploy, remove later), so rollbacks never break.

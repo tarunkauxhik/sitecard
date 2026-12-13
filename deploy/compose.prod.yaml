@@ -402,6 +402,12 @@ services:
 
   otel-collector:
     <<: *sitecard
+    # Compose leaves a config file's path and content out of the service hash, so a changed config
+    # alone would not recreate the container. deploy.sh passes the content's sha256. The empty
+    # default keeps commands that don't start the collector (backups, PLAYBOOK) working without it.
+    labels:
+      project: sitecard
+      sitecard.config-sha256: ${OTEL_CONFIG_SHA256:-}
     # Pinned by digest; bump both the tag and the digest together (see deploy/otel/scrub_test.sh).
     image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
     init: true

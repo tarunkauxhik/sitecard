@@ -27,9 +27,13 @@ if [[ -f deploys.log ]]; then
 fi
 
 compose() {
-  local release=$1 config=$2
+  local release=$1 config=$2 otel_sha=
   shift 2
-  IMAGE_SHA="$release" COMPOSE_REMOVE_ORPHANS=false timeout 180 \
+  # The otel-collector label carries this hash, so Compose recreates it only when the config changes.
+  if [[ -f releases/$release.otel.yaml ]]; then
+    otel_sha=$(sha256sum <"releases/$release.otel.yaml") || return 1
+  fi
+  IMAGE_SHA="$release" OTEL_CONFIG_SHA256="${otel_sha%% *}" COMPOSE_REMOVE_ORPHANS=false timeout 180 \
     docker compose -p sitecard --env-file /dev/null -f "$config" "$@"
 }
 
