@@ -3,8 +3,35 @@ set -euo pipefail
 
 test_dir=$(mktemp -d)
 trap 'rm -rf -- "$test_dir"' EXIT
-cp -- "$(dirname -- "${BASH_SOURCE[0]}")/deploy.sh" "$test_dir/"
+cp -- "$(dirname -- "${BASH_SOURCE[0]}")"/{deploy.sh,compose.prod.yaml} "$test_dir/"
 cd -- "$test_dir"
+
+# Real Compose on the real manifest, before docker is faked below. Compose recreates a container
+# when its service hash changes, so the collector's hash must follow the config content only.
+if docker compose version >/dev/null 2>&1; then
+  mkdir env
+  grep -oE '[a-z-]+\.env$' compose.prod.yaml | sort -u | while read -r file; do : >"env/$file"; done
+  collector_hash() { # <release sha> <config sha256>
+    SITECARD_ENV_DIR="$test_dir/env" IMAGE_SHA=$1 OTEL_CONFIG_SHA256=$2 \
+      docker compose --env-file /dev/null -f compose.prod.yaml config --hash otel-collector
+  }
+  first=$(collector_hash release-a config-1)
+  [[ $first == 'otel-collector '* ]]
+  [[ $(collector_hash release-b config-1) == "$first" ]] || {
+    printf 'A new release with an unchanged config would restart otel-collector.\n' >&2
+    exit 1
+  }
+  [[ $(collector_hash release-b config-2) != "$first" ]] || {
+    printf 'A changed config would not recreate otel-collector.\n' >&2
+    exit 1
+  }
+elif [[ -n ${CI:-} ]]; then
+  printf 'Docker Compose is required in CI.\n' >&2
+  exit 1
+else
+  printf 'Skipped the Compose service hash check: Docker Compose not found.\n' >&2
+fi
+
 mkdir bin
 export PATH="$test_dir/bin:$PATH"
 unset SSH_ORIGINAL_COMMAND
@@ -25,14 +52,15 @@ if [[ -n ${FAIL_OTEL_DOWNLOAD:-} && $* == */deploy/otel/collector.yaml* ]]; then
 fi
 while (($#)); do
   case "$1" in
-    --output) : >"$2"; exit ;;
+    --output) printf '%s\n' "${OTEL_CONFIG:-config one}" >"$2"; exit ;;
     http://127.0.0.1:8090/healthz) printf 'ok'; exit ;;
   esac
   shift
 done
 exit 1
 EOF
-# Fake docker: records each step in "calls" as "<step> <sha> [services]".
+# Fake docker: records each step in "calls" as "<step> <sha> [services]", and the config hash each
+# app start gets in "hashes" as "<sha> <hash>".
 cat >bin/docker <<'EOF'
 #!/usr/bin/env bash
 set -eu
@@ -86,6 +114,7 @@ case "$*" in
     ;;
   'up -d --wait --wait-timeout 150 --pull never '*)
     printf 'up %s %s\n' "$IMAGE_SHA" "${*:8}" >>calls
+    printf '%s %s\n' "$IMAGE_SHA" "$OTEL_CONFIG_SHA256" >>hashes
     [[ $IMAGE_SHA != "${FAIL_SHA:-}" ]]
     ;;
   *) printf 'unexpected docker compose %s\n' "$*" >&2; exit 1 ;;
@@ -142,6 +171,16 @@ expect_failure 1 "Sitecard restored to $good." env COLLECTOR_FAIL_SHA="$bad" bas
 grep -Fq 'otel-collector is not running steadily (state: restarting).' output || { cat output >&2; exit 1; }
 expect_calls "pull $bad" "infra $bad" "migrate $bad" "up $bad $apps" "pull-missing $good" "up $good $apps"
 [[ $(stat -c %a "releases/$good.otel.yaml") == 644 ]]
+
+# The collector gets its config's hash: the same for a new release with the same config, a new one
+# when the content changes, and the old one again on rollback.
+one=$(printf 'config one\n' | sha256sum | cut -d ' ' -f 1)
+two=$(printf 'config two\n' | sha256sum | cut -d ' ' -f 1)
+: >hashes
+expect_failure 1 "Sitecard restored to $good." env FAIL_SHA="$bad" bash deploy.sh "$bad"
+expect_failure 1 "Sitecard restored to $good." env FAIL_SHA="$bad" OTEL_CONFIG='config two' bash deploy.sh "$bad"
+[[ $(cat hashes) == "$(printf '%s\n' "$bad $one" "$good $one" "$bad $two" "$good $one")" ]] || { cat hashes >&2; exit 1; }
+: >calls
 
 # A failed app start rolls back without migrating again. The SSH command wins over $1.
 expect_failure 1 "Sitecard restored to $good." env SSH_ORIGINAL_COMMAND="$bad" FAIL_SHA="$bad" bash deploy.sh "$good"

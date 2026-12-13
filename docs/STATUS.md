@@ -205,7 +205,7 @@ Done:
 
 Next:
 
-1. After merging `fix/otel-config-perms`, install `deploy.sh` from the merge commit and deploy that
+1. After merging `fix/otel-config-reload`, install `deploy.sh` from the merge commit and deploy that
    commit again (`PLAYBOOK.md` section 6, "Install deploy.sh from a commit"). Then check that
    `otel-collector` shows `Up` (not `Restarting`), its logs and memory, and that one scan shows as
    one trace in the backend.
@@ -486,3 +486,13 @@ nothing now. `validate` passes for the production and local configs. shellcheck 
 passed. The api no longer starts a span for `/healthz`, which the
 container healthcheck calls every few seconds. It is the only health route in any service.
 `TestHealthzHasNoSpan` failed before the change and passes now.
+
+Collector config reload (2026-12-14), `fix/otel-config-reload`. The deploy of 91403c7 (#41) left the
+old collector running with its old config, because Compose leaves a config file's path and content
+out of the service hash. `deploy.sh` now passes the sha256 of `releases/<sha>.otel.yaml` to Compose,
+and `otel-collector` carries it as the label `sitecard.config-sha256`. `deploy_test.sh` checks the
+hash each deploy and rollback passes. With the real Compose and manifest it also checks that the
+service hash changes with the config and not with the release. It failed in all four variants tried:
+no label, a label that follows the release, no hash passed, and the release SHA passed as the hash.
+With the pinned collector image in a throwaway project, a new release with the same config kept the
+container, and a changed config and a rollback each recreated it. Nothing was run on the VM.
