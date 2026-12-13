@@ -1,0 +1,10 @@
+--- a/main.go
++++ b/main.go
+@@ -48,4 +48,7 @@
+ 		}
+ 	}
++	if err := config.SetAllowAddresses([]string{os.Getenv("LOADTEST_TARGET_IP")}); err != nil {
++		return fmt.Errorf("allow load test target: %w", err)
++	}
+ 	config.ConnectTimeout = 5 * time.Second
+ 	config.DNSTimeout = 3 * time.Second

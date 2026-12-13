@@ -199,12 +199,16 @@ func embeddedIPv4(addr netip.Addr) netip.Addr {
 func Allowed(addr netip.Addr) bool { return defaultGuard.Allowed(addr) }
 
 // Allowed applies the built-in policy and the guard's configured blocklist.
-func (g *Guard) Allowed(addr netip.Addr) bool {
+func (g *Guard) Allowed(addr netip.Addr) bool { return g.allowed(addr, false) }
+
+// allowed is the address policy. privateOK comes from privateTarget, which is always false in
+// production builds. It only admits private ranges: loopback and link-local stay blocked.
+func (g *Guard) allowed(addr netip.Addr, privateOK bool) bool {
 	if addr.Zone() != "" {
 		return false
 	}
 	addr = embeddedIPv4(addr)
-	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+	if !addr.IsGlobalUnicast() || (addr.IsPrivate() && !privateOK) {
 		return false
 	}
 	for _, prefix := range blockedPrefixes {
@@ -241,8 +245,9 @@ func (g *Guard) LookupHost(ctx context.Context, host string) ([]netip.Addr, erro
 	if err != nil || ctx.Err() != nil || len(addrs) == 0 {
 		return nil, &Error{Code: DNSFailed}
 	}
+	privateOK := privateTarget(host)
 	for _, addr := range addrs {
-		if !g.Allowed(addr) {
+		if !g.allowed(addr, privateOK) {
 			return nil, &Error{Code: BlockedHost}
 		}
 	}
