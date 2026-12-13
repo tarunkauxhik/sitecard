@@ -46,3 +46,19 @@ func TestTracingUsesRoutePattern(t *testing.T) {
 		t.Fatalf("span attributes miss the scan ID or status: %s", text)
 	}
 }
+
+func TestHealthzHasNoSpan(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
+	t.Cleanup(func() { otel.SetTracerProvider(tracenoop.NewTracerProvider()) })
+
+	rec := httptest.NewRecorder()
+	NewRouter(nil, nil, nil, nil, nil, false, nil, false, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+
+	if rec.Code != http.StatusOK || rec.Body.String() != "ok" {
+		t.Fatalf("got %d %q, want 200 ok", rec.Code, rec.Body.String())
+	}
+	if spans := recorder.Started(); len(spans) != 0 {
+		t.Fatalf("got %d spans for /healthz, want 0", len(spans))
+	}
+}

@@ -186,14 +186,14 @@ Done:
   as they return, an issued grade with its report ID, a share link, and evidence with passing
   findings collapsed. The routes keep the existing content security policy and rendering checks.
 
-- Step 5 observability part 1 (tracing and metrics) is implemented on `feat/otel`. Every service
+- Step 5 observability part 1 (tracing and metrics) was merged in #40. Every service
   exports OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and installs nothing when it is
   unset. Export is batch-only with bounded queues and 5 s timeouts, metrics go out every 60 s, and
   each service flushes for up to 3 s on shutdown. Sampling is parent-based, with the root ratio set
   by `OTEL_TRACES_SAMPLER_ARG` (default 1). Migration 00007 stores the W3C `traceparent` in each
   outbox row. The relay continues that trace, the Kafka adapters write and read it in record
   headers, and the deadline sweeper reuses the task row's trace, so one scan is one trace from
-  `POST /v1/scans` to the AI report. Spans cover HTTP routes, outbox publish, Kafka consume,
+  `POST /v1/scans` to the AI report. Spans cover HTTP routes except `/healthz`, outbox publish, Kafka consume,
   each check, aggregation, the AI report and the LLM call (attempts, repairs, failure categories,
   tokens and source, with no content, model name or endpoint). Metrics cover scan duration by
   status, submissions by result, cache hits by layer, rate-limit rejections, browser quota used,
@@ -205,9 +205,10 @@ Done:
 
 Next:
 
-1. Before merging `feat/otel`, create `otel-collector.env` on the VM and install the new
-   `deploy.sh` (`PLAYBOOK.md` section 6, "OpenTelemetry collector in production"). After the
-   merge, check the collector logs and memory, and that one scan shows as one trace in the backend.
+1. After merging `fix/otel-config-perms`, install `deploy.sh` from the merge commit and deploy that
+   commit again (`PLAYBOOK.md` section 6, "Install deploy.sh from a commit"). Then check that
+   `otel-collector` shows `Up` (not `Restarting`), its logs and memory, and that one scan shows as
+   one trace in the backend.
 2. Run `npm run eval -- --check` from `services/ai-reporter` with the configured model. Review
    the outcomes and pass bar in `PLAN.md` section 9 before turning `LLM_ENABLED` on.
 3. Before merging `feat/ai-prod`, create `ai-reporter.env` on the VM and install the new
@@ -467,3 +468,21 @@ smoke run with `task otel` and the api, worker-fast and aggregator on the host t
 both outbox publishes. The collector output had no query string, IP address or hostname. Kafka
 consumer lag and the new `sitecard.*` metrics arrived on the 60 s interval. The TS services were
 not run in containers against the local collector. Nothing was run on the VM.
+
+Collector config permissions (2026-12-11), `fix/otel-config-perms`. In production the collector
+crash-looped with `permission denied` on its config, because `deploy.sh` runs with umask 077 and
+saved `releases/<sha>.otel.yaml` as 0600. The deploy still reported success, because the
+collector has no healthcheck. `deploy.sh` now makes the config 0644 before every start,
+including rollbacks to configs saved by the old script. After `up` it checks the collector state
+once a second for 10 seconds and rolls back if it is ever not `running`. `deploy_test.sh` checks
+the 0644 mode under umask 077, the repair of a 0600 config on rollback, and a rollback when the
+collector is restarting. Removing either fix made it fail. It ran in no CI job before and now runs
+in the `otel` job, which also triggers on `deploy/`. `scrub_test.sh` mounts the config as a single
+file like Compose does, copied under umask 077. On Linux it first checks that the pinned
+non-root image cannot read the 0600 file. That check passed in a Linux container. The full scrub
+passed under Git Bash, where Docker Desktop ignores file modes. The exporter `otlphttp` is renamed
+to `otlp_http`: collector 0.166 warned about the old alias twice at startup and warns about
+nothing now. `validate` passes for the production and local configs. shellcheck and actionlint
+passed. The api no longer starts a span for `/healthz`, which the
+container healthcheck calls every few seconds. It is the only health route in any service.
+`TestHealthzHasNoSpan` failed before the change and passes now.
