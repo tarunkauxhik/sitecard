@@ -1,9 +1,10 @@
 # Status
 
 Steps 0 through 2 are complete. Step 3 task 4 runs the browser stack in production on
-`feat/browser-prod`, with `BROWSER_SCANS_ENABLED` still off. Step 3 task 6 adds bot-protection
-detection and corrects browser quota accounting on `feat/bot-detection`. Step 4 task 2 runs the
-AI reporter in production on `feat/ai-prod`, with `LLM_ENABLED` off. See `PLAN.md` section 11.
+`feat/browser-prod`. Step 3 task 6 adds bot-protection detection and corrects browser quota
+accounting on `feat/bot-detection`. Step 4 task 2 runs the AI reporter in production on
+`feat/ai-prod`. Browser scans and AI reports are live: `BROWSER_SCANS_ENABLED` and `LLM_ENABLED` are
+`true` on the VM (confirmed by Tarun, 2026-12-14). See `PLAN.md` section 11.
 
 The Step 0 API is live at `https://api.viratkohli.tech/healthz` and returns `ok`.
 
@@ -107,11 +108,11 @@ Done:
   stored checks. Scoring v2 averages headers, SSL & DNS, and Lighthouse performance, and v1 reports
   keep their scores. GET and SSE return `expected_checks`. The report shows Performance, a validated
   JPEG screenshot, the skipped message, and "Not available" for expected checks with no result.
-  The flag is off in `deploy/env.example` because production does not run worker-browser yet.
+  The flag defaults to off in `deploy/env.example` and is on in production.
 
-- Step 3 task 4 runs the browser stack in production on `feat/browser-prod`, with the switch still
-  off. CI builds six ARM64 images. `deploy/compose.prod.yaml` adds `egress-proxy`, `chrome` and
-  `worker-browser` on the same isolated networks as the local compose, with no host ports, read-only
+- Step 3 task 4 runs the browser stack in production on `feat/browser-prod`. It shipped with the
+  switch off, and the switch is now on. CI builds six ARM64 images. `deploy/compose.prod.yaml` adds
+  `egress-proxy`, `chrome` and `worker-browser` on the same isolated networks as the local compose, with no host ports, read-only
   filesystems, dropped capabilities, PID limits and healthchecks. Kafka's `BROWSER` listener on
   `kafka:29092` is bound to Kafka's `worker-kafka` address (`10.254.0.0/24`), so only the worker
   reaches it. The proxy reads the VM public IP from `/opt/sitecard/env/egress-deny.txt` (owner
@@ -136,8 +137,9 @@ Done:
   deterministic fallback when generation is unavailable. GET and SSE include the `ai` section
   when ready. The `ai` Compose profile uses the reporter's gitignored `.env.local`.
 
-- Step 4 task 2 runs the AI reporter in production on `feat/ai-prod`, with the LLM off. CI builds
-  seven ARM64 images. `deploy/compose.prod.yaml` adds `ai-reporter` on the `internal` and `egress`
+- Step 4 task 2 runs the AI reporter in production on `feat/ai-prod`. It shipped with the
+  LLM off, and the LLM is now on. CI builds seven ARM64 images. `deploy/compose.prod.yaml` adds
+  `ai-reporter` on the `internal` and `egress`
   networks with no ports. It is read-only, drops all capabilities, has a 192 MB memory limit and
   a PID limit, and its healthcheck makes TCP-only dependency checks. `deploy.sh` expects ten
   services and seven image SHAs. On a rollback to an older manifest it stops the orphaned reporter.
@@ -148,7 +150,7 @@ Done:
   and each fix links to its finding. Labels separate AI output from standard recommendations.
   "Writing recommendations…" shows for up to 25 s after completion. Each SSE stream lasts at most
   55 s, with one reconnect and then one final GET. `PLAYBOOK.md` section 6 covers the VM env file,
-  turning the LLM on later, and switching it off fast. Local `.env.local` files need
+  turning the LLM on, and switching it off fast. Local `.env.local` files need
   `LLM_ENABLED=true` to keep calling the endpoint.
 
 - Step 4 task 3 is implemented on `fix/ai-eval`. The last real eval (40% valid JSON, 0% injection
@@ -217,30 +219,29 @@ Done:
   by worker-fast handling one task at a time. [LOADTEST.md](LOADTEST.md) lists what was cut short.
   `deploy.sh` no longer hangs in an interactive terminal.
 
+- The launch README is on `docs/launch`. It describes the nightly backups and the weekly restore test
+  as running, so confirm the VM timers are on before merging. `docs/images/report.png`, `trace.png`
+  and `dashboard.png` are placeholders.
+
 Next:
 
 1. After merging `fix/otel-config-reload`, install `deploy.sh` from the merge commit and deploy that
    commit again (`PLAYBOOK.md` section 6, "Install deploy.sh from a commit"). Then check that
    `otel-collector` shows `Up` (not `Restarting`), its logs and memory, and that one scan shows as
    one trace in the backend.
-2. Run `npm run eval -- --check` from `services/ai-reporter` with the configured model. Review
-   the outcomes and pass bar in `PLAN.md` section 9 before turning `LLM_ENABLED` on.
-3. Before merging `feat/ai-prod`, create `ai-reporter.env` on the VM and install the new
-   `deploy.sh` (`PLAYBOOK.md` section 6, "AI reporter in production"). After the merge, make the
-   `sitecard-ai-reporter` package public if the pull fails, and check `"llm":"off"`. Turn the LLM
-   on later with the same section.
-4. Run stage A of the browser rollout from `PLAYBOOK.md` section 6 on the VM, then stage B, and
-   verify that a real scan shows Performance and the screenshot.
+2. Run `npm run eval -- --check` from `services/ai-reporter` with the configured model and record the
+   result here. `LLM_ENABLED` is on in production, and this file has no passing real eval for the
+   current revision (`PLAN.md` section 9).
+3. Before merging `docs/launch`, confirm both backup timers are enabled on the VM and have each run
+   once (`PLAYBOOK.md` section 6, "Backups").
+4. Replace the placeholder `report.png`, `trace.png` and `dashboard.png` in `docs/images/`. The
+   dashboard one needs the import from `PLAYBOOK.md` section 6, "Grafana dashboard".
 5. Implement queue position from `PLAN.md` section 11.
 6. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
    `PLAYBOOK.md` section 6, VM setup step 9.
 7. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
-8. After merging `feat/backups`, set up age, rclone, the env file and the timers on the VM
-   (`PLAYBOOK.md` section 6, "Backups"). Run both services once by hand, then enable the timers.
-9. After merging and deploying `feat/dashboard`, import the dashboard (`PLAYBOOK.md` section 6,
-   "Grafana dashboard") and replace the placeholder `docs/images/dashboard.png`.
-10. After merging `feat/loadtest`, install `deploy.sh` from the merge commit (`PLAYBOOK.md` section 6).
-11. Run `task loadtest` to the end (about an hour) to replace the partial numbers.
+8. Install `deploy.sh` from the #44 merge commit, `0444074` (`PLAYBOOK.md` section 6).
+9. Run `task loadtest` to the end (about an hour) to replace the partial numbers.
 
 Open problems:
 
@@ -532,3 +533,7 @@ Prometheus and Grafana, every panel query returned data, and the first 5xx after
 counted. The SLO panels matched hand calculations on 35 days of synthetic data. worker-browser did
 not run in that stack, so scans with browser checks ended partial at the deadline. Nothing was run
 on the VM or against the production metrics backend.
+
+Launch README (2026-12-14), `docs/launch`. The three commands under "Run locally" ran against an empty
+Compose project, and a scan of `example.com` reached `done` with all three fast checks. `task test` with local
+Postgres, Kafka and Redis and `task lint` passed.
