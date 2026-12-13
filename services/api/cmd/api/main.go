@@ -73,6 +73,12 @@ func main() {
 				o.Observe(used)
 				return nil
 			}))
+		_, _ = telemetry.Meter().Int64ObservableGauge("sitecard.browser.quota_limit",
+			metric.WithDescription("Browser scan slots available per hourly window"),
+			metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
+				o.Observe(ratelimit.BrowserQuota)
+				return nil
+			}))
 	}
 
 	// Stop cleanly on Ctrl+C or SIGTERM (docker stop), finishing in-flight requests.

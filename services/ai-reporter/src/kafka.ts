@@ -2,7 +2,7 @@ import { KafkaJS } from '@confluentinc/kafka-javascript';
 import { SpanKind, SpanStatusCode } from '@opentelemetry/api';
 import { processRecord } from './consumer.ts';
 import type { Completion } from './consumer.ts';
-import { contextFromHeaders, dlqMessages, tracer } from './telemetry.ts';
+import { aiReports, contextFromHeaders, dlqMessages, tracer } from './telemetry.ts';
 
 const topic = 'scan.completed';
 
@@ -19,6 +19,9 @@ export async function consume(brokers: string[], work: (completion: Completion) 
     kafkaJS: { acks: -1, idempotent: true },
   });
 
+  // Export zero first: increase() misses a counter that starts at 1.
+  for (const source of ['llm', 'fallback', 'cache']) aiReports.add(0, { source });
+  dlqMessages.add(0, { 'messaging.destination.name': topic + '.dlq' });
   let failed = false;
   const stopped = Promise.withResolvers<void>();
   const stop = () => stopped.resolve();

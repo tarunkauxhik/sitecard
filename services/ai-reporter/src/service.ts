@@ -4,7 +4,7 @@ import type { ChatClient } from './llm.ts';
 import { cacheKey, fallbackReport, prioritySummary } from './report.ts';
 import type { Finding, Report } from './report.ts';
 import type { Completion } from './consumer.ts';
-import { aiLatency, aiReports, tracer } from './telemetry.ts';
+import { aiLatency, aiReadyTime, aiReports, tracer } from './telemetry.ts';
 
 export interface ReportRecord {
   report: Report;
@@ -14,7 +14,7 @@ export interface ReportRecord {
 
 interface Store {
   load(id: string): Promise<{ ready: boolean; findings: Finding[] }>;
-  save(id: string, result: ReportRecord): Promise<void>;
+  save(id: string, result: ReportRecord): Promise<number | undefined>;
 }
 
 interface ReporterOptions {
@@ -136,7 +136,10 @@ export function createHandler(store: Store, generate: (findings: Finding[]) => P
   return async function handle(completion: Completion): Promise<void> {
     const { scan_id: id, status } = completion;
     const { ready, findings } = await store.load(id);
-    if (!ready) await store.save(id, await generate(findings));
+    if (!ready) {
+      const readySeconds = await store.save(id, await generate(findings));
+      if (readySeconds !== undefined) aiReadyTime.record(readySeconds);
+    }
     // A redelivery can recover a notification lost between the write and offset commit.
     await notify(id, status);
   };

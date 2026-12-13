@@ -25,7 +25,7 @@ test('an unreachable collector neither slows nor fails report delivery', async (
   let savedTrace: string | undefined;
   const handle = createHandler({
     load: async () => ({ ready: false, findings: [] }),
-    save: async (_id, record) => { chain.push(record.source); savedTrace = trace.getActiveSpan()?.spanContext().traceId; },
+    save: async (_id, record) => { chain.push(record.source); savedTrace = trace.getActiveSpan()?.spanContext().traceId; return 1; },
   }, createReporter({}), async () => { chain.push('notify'); });
   const started = performance.now();
   await context.with(scanContext, () => processRecord(event, {

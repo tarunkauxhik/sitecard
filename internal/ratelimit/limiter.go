@@ -64,6 +64,9 @@ func (l *Limiter) AllowGet(ctx context.Context, ip netip.Addr) time.Duration {
 	return l.allow(ctx, []bucket{{key: "get:minute:" + clientKey(ip), limit: 120, window: time.Minute}})
 }
 
+// BrowserQuota is how many browser scans the API admits per hourly window.
+const BrowserQuota = 120
+
 // ReserveBrowser returns a refund for an admitted scan, or nil if admission failed.
 func (l *Limiter) ReserveBrowser(ctx context.Context) func(context.Context) error {
 	if l.redis == nil {
@@ -72,7 +75,7 @@ func (l *Limiter) ReserveBrowser(ctx context.Context) func(context.Context) erro
 	redisCtx, cancel := context.WithTimeout(ctx, redisTimeout)
 	defer cancel()
 	keys := []string{l.redis.prefix + "browser:global"}
-	expiration, err := reserveBrowserQuota.Run(redisCtx, l.redis.client, keys, 120, time.Hour.Milliseconds()).Int64()
+	expiration, err := reserveBrowserQuota.Run(redisCtx, l.redis.client, keys, BrowserQuota, time.Hour.Milliseconds()).Int64()
 	if err != nil || expiration <= 0 {
 		return nil
 	}

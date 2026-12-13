@@ -31,13 +31,17 @@ export function reportStore(pool: Pool) {
 
   return {
     load,
-    async save(id: string, { report, source, model }: ReportRecord): Promise<void> {
-      const result = await pool.query(`
+    /** Returns the seconds from scan completion to the stored report, or undefined if one was already stored. */
+    async save(id: string, { report, source, model }: ReportRecord): Promise<number | undefined> {
+      const result = await pool.query<{ ready_seconds: number | null }>(`
         UPDATE reports
         SET ai_report = $2, ai_source = $3, model = $4, prompt_version = $5, ai_created_at = statement_timestamp()
-        WHERE scan_id = $1 AND ai_report IS NULL
+        FROM scans
+        WHERE reports.scan_id = $1 AND scans.id = reports.scan_id AND ai_report IS NULL
+        RETURNING EXTRACT(EPOCH FROM ai_created_at - scans.completed_at)::double precision AS ready_seconds
       `, [id, report, source, model, PROMPT_VERSION]);
       if (!result.rowCount && !(await load(id)).ready) throw new Error('AI report was not saved');
+      return result.rows[0]?.ready_seconds ?? undefined;
     },
   };
 }

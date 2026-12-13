@@ -21,6 +21,8 @@ const producer = kafka.producer({
   kafkaJS: { acks: -1, idempotent: true },
 });
 
+// Export zero first: increase() misses a counter that starts at 1.
+dlqMessages.add(0, { 'messaging.destination.name': `${topic}.dlq` });
 let stopping = false;
 const stopped = Promise.withResolvers<void>();
 function stop() {

@@ -566,8 +566,9 @@ ADRs live in `docs/adr/`. Planned:
 
 ## 10. Observability and testing
 
-**SLO targets:** first result p95 < 3 s; full report p95 < 30 s; cached report p95 < 150 ms;
-AI fix list p95 ≤ 20 s after scan completion; api availability 99.5%.
+**SLOs:** [SLO.md](SLO.md) defines the measured targets for API availability, scan latency and AI
+reports. Design goals, tighter than the SLOs or without one: first result p95 < 3 s; full report
+p95 < 30 s; cached report p95 < 150 ms; AI fix list p95 ≤ 20 s after scan completion.
 
 **Instrument:** one trace per scan (trace context inside each stream message); metrics for scans,
 check durations, consumer lag per group, cache hit ratio per layer, coalesced requests, browser queue,

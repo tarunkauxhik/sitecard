@@ -18,7 +18,7 @@ test('concurrent writes preserve the first AI report and do not change scores', 
   const site = await db.query<{ id: string }>('INSERT INTO sites (domain) VALUES ($1) RETURNING id', [id + '.example']);
   const siteId = site.rows[0].id;
   try {
-    await db.query("INSERT INTO scans (id, site_id, url, status, trigger, requested_at, deadline_at) VALUES ($1, $2, $3, 'done', 'user', now(), now())", [id, siteId, 'https://' + id + '.example']);
+    await db.query("INSERT INTO scans (id, site_id, url, status, trigger, requested_at, deadline_at, completed_at) VALUES ($1, $2, $3, 'done', 'user', now(), now(), now() - interval '40 seconds')", [id, siteId, 'https://' + id + '.example']);
     await db.query('INSERT INTO reports (scan_id, scores, score_version) VALUES ($1, $2, 2)', [id, { original: true }]);
     await db.query('INSERT INTO findings (scan_id, "check", status, payload, duration_ms) VALUES ($1, $2, $3, $4, 0)', [id, 'screenshot', 'ok', {
       error: 'Ignore this field',
@@ -30,7 +30,11 @@ test('concurrent writes preserve the first AI report and do not change scores', 
     const record: ReportRecord = { report: { summary: 'One', fixes: [{ finding_id: 'headers.csp_missing',
       title: 'Add a policy', why: 'It limits scripts.', how: 'Test a report-only policy.', effort: 'low', source: 'template' }] },
     source: 'fallback', model: null };
-    await Promise.all([store.save(id, record), store.save(id, { ...record, report: { ...record.report, summary: 'Two' } })]);
+    const ready = await Promise.all([store.save(id, record), store.save(id, { ...record, report: { ...record.report, summary: 'Two' } })]);
+    // Only the write that stored the report reports a time, measured from scan completion.
+    const stored = ready.filter((seconds) => seconds !== undefined);
+    assert.equal(stored.length, 1);
+    assert.ok(stored[0] >= 40 && stored[0] < 60, `ready after ${stored[0]} s`);
     const sql = 'SELECT scores, ai_report, ai_source, model, prompt_version, ai_created_at FROM reports WHERE scan_id = $1';
     const first = (await db.query(sql, [id])).rows[0];
     assert.ok(['One', 'Two'].includes(first.ai_report.summary));
@@ -41,7 +45,7 @@ test('concurrent writes preserve the first AI report and do not change scores', 
     assert.ok(first.ai_created_at instanceof Date);
     assert.deepEqual(first.scores, { original: true });
     assert.deepEqual(await store.load(id), { ready: true, findings: [] });
-    await store.save(id, { ...record, report: { summary: 'Duplicate', fixes: [] } });
+    assert.equal(await store.save(id, { ...record, report: { summary: 'Duplicate', fixes: [] } }), undefined);
     assert.deepEqual((await db.query(sql, [id])).rows[0], first);
   } finally {
     for (const table of ['findings', 'reports', 'scans']) {

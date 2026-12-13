@@ -70,6 +70,11 @@ export const aiLatency = meter.createHistogram('sitecard.ai.latency', {
   description: 'Time to produce an AI report, by source', unit: 'ms',
   advice: { explicitBucketBoundaries: [50, 250, 500, 1000, 2500, 5000, 10000, 15000, 20000, 25000, 30000] },
 });
+// Measured by Postgres from scan completion to the stored report, so it includes queueing.
+export const aiReadyTime = meter.createHistogram('sitecard.ai.ready_time', {
+  description: 'Time from scan completion to a stored AI report', unit: 's',
+  advice: { explicitBucketBoundaries: [1, 2, 5, 10, 20, 30, 45, 60, 120, 300] },
+});
 export const dlqMessages = meter.createCounter('sitecard.dlq.messages', {
   description: 'Messages written to a dead-letter topic',
 });
