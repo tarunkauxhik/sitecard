@@ -219,9 +219,12 @@ Done:
   by worker-fast handling one task at a time. [LOADTEST.md](LOADTEST.md) lists what was cut short.
   `deploy.sh` no longer hangs in an interactive terminal.
 
-- The launch README is on `docs/launch`. It describes the nightly backups and the weekly restore test
-  as running, so confirm the VM timers are on before merging. `docs/images/report.png`, `trace.png`
-  and `dashboard.png` are placeholders.
+- Backups are live on the VM. The first backup and restore test passed on 2026-12-14, and the nightly
+  and weekly timers are enabled (confirmed by Tarun). Files are encrypted to a post-quantum age key,
+  which needs age v1.3 or newer (`PLAYBOOK.md` section 6, "Backups").
+
+- The launch README is on `docs/launch`. `docs/images/report.png`, `trace.png` and `dashboard.png` are
+  placeholders.
 
 Next:
 
@@ -229,19 +232,17 @@ Next:
    commit again (`PLAYBOOK.md` section 6, "Install deploy.sh from a commit"). Then check that
    `otel-collector` shows `Up` (not `Restarting`), its logs and memory, and that one scan shows as
    one trace in the backend.
-2. Run `npm run eval -- --check` from `services/ai-reporter` with the configured model and record the
-   result here. `LLM_ENABLED` is on in production, and this file has no passing real eval for the
-   current revision (`PLAN.md` section 9).
-3. Before merging `docs/launch`, confirm both backup timers are enabled on the VM and have each run
-   once (`PLAYBOOK.md` section 6, "Backups").
-4. Replace the placeholder `report.png`, `trace.png` and `dashboard.png` in `docs/images/`. The
+2. Run the real AI eval for the current prompt version (4): `npm run eval -- --check` from
+   `services/ai-reporter` with the configured model. Record the result here. `LLM_ENABLED` is on in
+   production, and this file has no passing real eval for this version (`PLAN.md` section 9).
+3. Replace the placeholder `report.png`, `trace.png` and `dashboard.png` in `docs/images/`. The
    dashboard one needs the import from `PLAYBOOK.md` section 6, "Grafana dashboard".
-5. Implement queue position from `PLAN.md` section 11.
-6. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
+4. Implement queue position from `PLAN.md` section 11.
+5. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
    `PLAYBOOK.md` section 6, VM setup step 9.
-7. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
-8. Install `deploy.sh` from the #44 merge commit, `0444074` (`PLAYBOOK.md` section 6).
-9. Run `task loadtest` to the end (about an hour) to replace the partial numbers.
+6. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
+7. Install `deploy.sh` from the #44 merge commit, `0444074` (`PLAYBOOK.md` section 6).
+8. Run `task loadtest` to the end (about an hour) to replace the partial numbers.
 
 Open problems:
 

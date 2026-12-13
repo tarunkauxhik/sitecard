@@ -176,7 +176,7 @@ sequenceDiagram
   else Start or join a scan
     A->>R: claim in-flight key
     A->>P: read active scan or insert scan and task outbox rows
-    A-->>B: 202 {scan_id, status}; browser opens SSE
+    A-->>B: 202 {scan_id, status}, then browser opens SSE
   end
   O->>K: publish pending tasks → scan.tasks.fast, scan.tasks.browser
   K->>W: consume task, run checks
@@ -534,7 +534,8 @@ ADRs live in `docs/adr/`. Planned:
   `task ai-reporter` to start the Compose `ai` profile.
 - `LLM_ENABLED` (default `false`) gates the endpoint. Off, or with any of `LLM_BASE_URL`,
   `LLM_MODEL` or `LLM_API_KEY` missing, the reporter stores fallback recommendations and never
-  calls the endpoint. Production starts off; `PLAYBOOK.md` section 6 turns it on.
+  calls the endpoint. It is on in production. `PLAYBOOK.md` section 6 has the steps to turn it on
+  and off.
 - Production uses the ARM64 reporter image and a per-service VM env file. The web report shows
   recommendations above the scan details. A finished live or cached report polls every 3 s while
   recommendations are pending, for at most 45 s after scan completion. Recommendation GETs use

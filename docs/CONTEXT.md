@@ -80,8 +80,8 @@ Other projects already run on this VM. Sitecard must never break them.
   private IPs and the VM's own public IP, so scanned pages can't reach other projects. The VM public
   IP for the proxy lives in `/opt/sitecard/env/egress-deny.txt` (owner `deploy`, group `65532`,
   mode `0640`), mounted read-only. `deploy/prod_isolation_check.sh` proves the boundary on the
-  running containers. `BROWSER_SCANS_ENABLED` stays `false` until stage B of the rollout in
-  `PLAYBOOK.md` section 6.
+  running containers. Browser scans are on (`BROWSER_SCANS_ENABLED=true`). `PLAYBOOK.md` section 6
+  has the steps to turn them off.
 - AI tools never get SSH access to the VM. Tarun runs every VM command.
 
 ---
@@ -91,9 +91,10 @@ Other projects already run on this VM. Sitecard must never break them.
 - **SSRF** is the main risk: users submit URLs and pages run in a real browser. Defence: IP check at
   connect time on every hop, egress proxy for the browser, isolated Docker networks.
 - **Secrets:** The local LLM key lives in `services/ai-reporter/.env.local` (gitignored).
-  Production starts with `LLM_ENABLED=false`, so the reporter stores standard recommendations and
-  makes no endpoint call. Tarun types the production key directly into nano as `deploy` when
-  turning it on. Only the reporter receives its VM env file.
+  The LLM is on in production (`LLM_ENABLED=true`). With the switch off, the reporter stores standard
+  recommendations and makes no endpoint call. Tarun types the production key directly into nano as
+  `deploy`. Only the reporter receives its VM env file. `PLAYBOOK.md` section 6 has the steps to turn
+  it off fast.
   CI runs mock evals without a key. Gitleaks and GitHub push protection check committed files.
   Never paste secrets into AI chats.
 - **Abuse:** per-IP / per-key / per-target rate limits, Turnstile on spikes, passive checks only.

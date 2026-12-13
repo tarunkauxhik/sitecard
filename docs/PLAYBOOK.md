@@ -379,9 +379,12 @@ From the laptop, run `curl.exe -fsS https://api.viratkohli.tech/healthz` to chec
 
 ### Browser stack in production (two-stage rollout)
 
-`chrome`, `egress-proxy` and `worker-browser` run in production while `BROWSER_SCANS_ENABLED`
-stays `false`, so no scan queues a browser task. Stage A brings the containers up and proves their
-isolation. Stage B turns the switch on.
+Browser scans are on in production (`BROWSER_SCANS_ENABLED=true`). To stop them, go to "Turn it off
+again" at the end of this section.
+
+The two stages below are the rollout, kept for setting up a new VM. Stage A brings the containers up
+with the switch `false`, so no scan queues a browser task, and proves their isolation. Stage B turns
+the switch on.
 
 **Stage A, before the merge**
 
@@ -481,7 +484,10 @@ sudo -u deploy docker stop sitecard-worker-browser-1
 
 ### AI reporter in production
 
-Production starts with the LLM off. With `LLM_ENABLED=false` (the default), or with any of
+The LLM is on in production (`LLM_ENABLED=true`). To stop it, go to "Turn it off fast" at the end of
+this section. The setup steps are kept for a new VM, where the LLM starts off.
+
+With `LLM_ENABLED=false` (the default), or with any of
 `LLM_BASE_URL`, `LLM_MODEL` or `LLM_API_KEY` empty, the reporter stores standard
 recommendations (source `fallback`) and never calls the endpoint. The web report labels them
 "Standard recommendations". The reporter logs one line at start, `{"msg":"AI reporter started","llm":"off"}`
@@ -546,8 +552,8 @@ reporter, `docker exec ... env`, or `docker compose config` without `--quiet`, `
 CI publishes `sitecard-ai-reporter` and deploys after the image push. The VM must be able to
 pull it anonymously. If the first pull fails because the package is private, the deploy
 restores the previous release. Set the package to public in GitHub Packages and rerun
-`sudo -u deploy /opt/sitecard/deploy.sh <merge-sha>`. Then check that the reporter runs with
-the LLM off:
+`sudo -u deploy /opt/sitecard/deploy.sh <merge-sha>`. On a new VM, check that the reporter runs
+with the LLM off:
 
 ```bash
 sudo -u deploy docker logs sitecard-ai-reporter-1 2>&1 | grep -c '"llm":"off"'
@@ -556,7 +562,7 @@ sudo -u deploy docker logs sitecard-ai-reporter-1 2>&1 | grep -c '"llm":"off"'
 Expect at least `1`. A fresh scan in the web report shows "Standard recommendations" shortly
 after completion.
 
-**Turn the LLM on later**
+**Turn the LLM on**
 
 1. Open the file with `sudo -u deploy nano /opt/sitecard/env/ai-reporter.env`. Set
    `LLM_BASE_URL` and `LLM_MODEL`, type the key directly after `LLM_API_KEY=`, and change
@@ -838,12 +844,37 @@ would replay stale tasks, so it would do harm, not help.
 
 **VM setup (Tarun, as `ubuntu`)**
 
-1. On the laptop, not the VM, create the backup key pair with `age-keygen -o sitecard-backup.key`.
-   Store the private key file offline, in a password manager plus one offline copy. It never goes
-   on the VM. Note the public key (`age1...`) it prints.
+1. On the laptop, not the VM, create the backup key pair with age v1.3 or newer:
+   `age-keygen -pq -o sitecard-backup.key`. We use a post-quantum key. v1.4 creates one by default,
+   and v1.3 needs `-pq`. Store the private key file offline, in a password manager plus one offline
+   copy. It never goes on the VM. Note the public key it prints. It starts with `age1pq1` and is
+   almost 2,000 characters long.
 2. Create a private bucket with an S3-compatible provider. Use an access key scoped to that
    bucket only.
-3. Install the tools on the VM: `sudo apt-get install -y age rclone`.
+3. Install the tools on the VM. Ubuntu 24.04's apt package is age 1.1.1, which can't encrypt to an
+   `age1pq1` key, so install age from its [official release](https://github.com/FiloSottile/age/releases)
+   and remove the apt package. `sha256` is the digest GitHub shows for the linux-arm64 file. To use
+   another version, change both values.
+   ```bash
+   sudo apt-get install -y rclone
+   bash <<'BASH'
+   set -euo pipefail
+   version=v1.4.0
+   sha256=2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436
+   dir=$(mktemp -d)
+   trap 'rm -rf -- "$dir"' EXIT
+   curl -fsSL -o "$dir/age.tar.gz" \
+     "https://github.com/FiloSottile/age/releases/download/$version/age-$version-linux-arm64.tar.gz"
+   printf '%s  %s\n' "$sha256" "$dir/age.tar.gz" | sha256sum -c -
+   tar -xzf "$dir/age.tar.gz" -C "$dir"
+   sudo install -o root -g root -m 0755 "$dir/age/age" "$dir/age/age-keygen" /usr/local/bin/
+   if dpkg -s age >/dev/null 2>&1; then sudo apt-get remove -y age </dev/null; fi
+   BASH
+   hash -r
+   sudo -u deploy sh -c 'command -v age; age --version'
+   ```
+   Expect `/usr/local/bin/age` and the version you installed. apt no longer updates age, so repeat
+   this step for new releases.
 4. Configure the remote as `deploy`, typing the access key directly into the prompts:
    `sudo -u deploy rclone config`. Create a remote named `offsite` of type `s3`. rclone saves it to
    `/home/deploy/.config/rclone/rclone.conf` with mode `0600`. Check it with
@@ -853,7 +884,7 @@ would replay stale tasks, so it would do harm, not help.
    sudo -u deploy install -m 0600 /dev/null /opt/sitecard/env/backup.env
    sudo -u deploy nano /opt/sitecard/env/backup.env
    ```
-   Set `AGE_RECIPIENT` to the public key and `BACKUP_REMOTE` to `offsite:<bucket>/sitecard`.
+   Set `AGE_RECIPIENT` to the whole public key, on one line, and `BACKUP_REMOTE` to `offsite:<bucket>/sitecard`.
    For pings, create two checks with a healthchecks-style service: backup with a 1-day period and
    1-hour grace, restore test with a 7-day period and 2-hour grace. Paste the URLs. Leave them
    empty to skip.
@@ -890,7 +921,7 @@ This proves the encrypted offsite copy and the offline key work together. It nev
 
 1. Download one set from the bucket, using the provider's console or rclone on the laptop, into
    `drill\daily\`. That's three `.age` files with the same timestamp.
-2. Decrypt each file: `age -d -i sitecard-backup.key -o <name> <name>.age`. Then delete the `.age`
+2. Decrypt each file with age v1.3 or newer: `age -d -i sitecard-backup.key -o <name> <name>.age`. Then delete the `.age`
    files.
 3. Run the restore test against the folder in Docker. Set `EXPECTED_MIGRATION` to the newest
    number in `internal/db/migrations`:
