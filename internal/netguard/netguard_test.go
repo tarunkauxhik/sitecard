@@ -170,7 +170,7 @@ func TestCheckHost(t *testing.T) {
 
 func TestDialerControl(t *testing.T) {
 	guard := New(Config{Blocklist: []netip.Addr{netip.MustParseAddr("8.8.8.8")}})
-	dialer := guard.newDialer()
+	dialer := guard.newDialer(false)
 	if dialer.Timeout != 3*time.Second {
 		t.Errorf("dial timeout = %v, want 3s", dialer.Timeout)
 	}
@@ -242,7 +242,7 @@ func TestHTTPClientRefusesLoopback(t *testing.T) {
 	resp, err := client.Get(server.URL)
 	closeResponse(resp)
 	checkCode(t, err, BlockedHost)
-	conn, err := defaultGuard.newDialer().DialContext(context.Background(), "tcp", server.Listener.Addr().String())
+	conn, err := defaultGuard.newDialer(false).DialContext(context.Background(), "tcp", server.Listener.Addr().String())
 	if conn != nil {
 		_ = conn.Close()
 	}

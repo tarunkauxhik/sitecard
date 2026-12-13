@@ -77,6 +77,15 @@ case "$1 $2" in
 esac
 [[ $1 == compose && $2 == -p && $3 == sitecard ]]
 shift 7
+# deploy.sh must work from an interactive terminal: Compose gets no TTY and an empty stdin.
+if IFS= read -r -t 1 _; then
+  printf 'docker compose %s can read the terminal of deploy.sh\n' "$1" | tee -a terminal >&2
+  exit 1
+fi
+if [[ $1 == run || $1 == exec ]] && [[ " $* " != *' -T '* ]]; then
+  printf 'docker compose %s needs -T\n' "$1" | tee -a terminal >&2
+  exit 1
+fi
 registry=ghcr.io/tarunkauxhik
 case "$*" in
   'config --quiet') [[ -z ${CONFIG_FAIL:-} ]] ;;
@@ -108,7 +117,7 @@ case "$*" in
   pull) printf 'pull %s\n' "$IMAGE_SHA" >>calls ;;
   'pull --policy missing') printf 'pull-missing %s\n' "$IMAGE_SHA" >>calls ;;
   'up -d --wait --wait-timeout 150 --pull never postgres kafka redis') printf 'infra %s\n' "$IMAGE_SHA" >>calls ;;
-  'run --rm --no-deps --pull never --entrypoint /migrate api')
+  'run --rm -T --no-deps --pull never --entrypoint /migrate api')
     printf 'migrate %s\n' "$IMAGE_SHA" >>calls
     [[ $IMAGE_SHA != "${FAIL_MIGRATE_SHA:-}" ]]
     ;;
@@ -158,7 +167,9 @@ expect_calls "pull $bad" "infra $bad" "migrate $bad" "up $bad $apps"
 [[ ! -e deploys.log ]]
 
 # A good deploy runs pull, infra, migrate, apps in that order.
-bash deploy.sh "$good" >/dev/null
+# The typed line stands in for a terminal: no Compose command may read it.
+bash deploy.sh "$good" >/dev/null <<<'typed in the terminal'
+[[ ! -e terminal ]]
 expect_calls "pull $good" "infra $good" "migrate $good" "up $good $apps"
 [[ $(awk '{ print $2, $3 }' deploys.log) == "$good ok" ]]
 # The non-root collector must be able to read its config despite umask 077.

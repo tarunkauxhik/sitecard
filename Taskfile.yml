@@ -92,10 +92,17 @@ tasks:
     cmds:
       - docker compose exec -T -e 'KAFKA_HEAP_OPTS=-Xms32m -Xmx128m' kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server 127.0.0.1:9092 --topic {{.TOPIC | shellQuote}}
 
+  loadtest:
+    desc: Load test an isolated local stack and write docs/LOADTEST.md (about 1 hour; add "-- --smoke" for a short run)
+    cmds:
+      - node loadtest/run.mjs {{.CLI_ARGS}}
+
   test:
     desc: Run Go, contract, web and worker tests (same as CI)
     cmds:
       - go test ./...
+      - go test -tags loadtest ./internal/netguard ./internal/ratelimit
+      - node --test loadtest/lib.test.mjs
       - npm ci --prefix contracts
       - npm test --prefix contracts
       - task: web:deps
@@ -109,6 +116,7 @@ tasks:
     desc: Static checks (same as CI)
     cmds:
       - go vet ./...
+      - go vet -tags loadtest ./...
       - task: web:deps
       - npm run lint --prefix web
       - task: worker-browser:deps

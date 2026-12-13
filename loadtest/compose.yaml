@@ -1,0 +1,171 @@
+# Local load test stack, used by `task loadtest` on top of the local compose.yaml:
+#   docker compose -p sitecard-loadtest -f compose.yaml -f loadtest/compose.yaml --profile loadtest ...
+# It is its own Compose project with its own volumes, publishes no ports, and every network is
+# internal, so a scan can reach nothing but the target container. CPU and memory limits match
+# deploy/compose.prod.yaml.
+x-service: &service
+  profiles: [loadtest]
+  build: &build
+    context: .
+    dockerfile: loadtest/Dockerfile
+  image: sitecard-loadtest-go
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:mode=1777"]
+  mem_limit: 128m
+  cpus: 0.5
+
+x-env: &env
+  DATABASE_URL: postgres://sitecard:sitecard_dev@postgres:5432/sitecard?sslmode=disable
+  REDIS_URL: redis://redis:6379/0
+  KAFKA_BROKERS: kafka:9092
+  LOADTEST_TARGET_HOST: target.loadtest.test
+
+services:
+  target:
+    profiles: [loadtest]
+    build: ./loadtest/target
+    image: sitecard-loadtest-target
+    networks:
+      default:
+        aliases: [target.loadtest.test]
+      egress:
+        ipv4_address: 10.253.1.80
+        aliases: [target.loadtest.test]
+
+  migrate:
+    <<: *service
+    entrypoint: ["/migrate"]
+    environment: *env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *service
+    entrypoint: ["/api"]
+    environment:
+      <<: *env
+      API_ADDR: 0.0.0.0:8090
+      BROWSER_SCANS_ENABLED: ${LOADTEST_BROWSER:-false}
+      # k6 is a single client, so production's per-client limits would stop it at once.
+      RATE_LIMIT_POST_PER_MINUTE: ${RATE_LIMIT_POST_PER_MINUTE:-1000000}
+      RATE_LIMIT_POST_PER_HOUR: ${RATE_LIMIT_POST_PER_HOUR:-1000000}
+      RATE_LIMIT_POST_GLOBAL_PER_HOUR: ${RATE_LIMIT_POST_GLOBAL_PER_HOUR:-1000000}
+      RATE_LIMIT_GET_PER_MINUTE: ${RATE_LIMIT_GET_PER_MINUTE:-1000000}
+    healthcheck:
+      test: ["CMD", "/healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      target:
+        condition: service_started
+
+  worker-fast:
+    <<: *service
+    entrypoint: ["/worker-fast"]
+    environment: *env
+    healthcheck:
+      test: ["CMD", "/worker-fast", "healthcheck"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  aggregator:
+    <<: *service
+    entrypoint: ["/aggregator"]
+    environment: *env
+    healthcheck:
+      test: ["CMD", "/aggregator", "healthcheck"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+
+  k6:
+    profiles: [loadtest-k6]
+    image: grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
+    environment:
+      K6_NO_USAGE_REPORT: "true"
+    volumes:
+      - type: bind
+        source: ./loadtest/scan.js
+        target: /scan.js
+        read_only: true
+        bind:
+          create_host_path: false
+
+  # run.mjs reads consumer lag from here, so the JVM it starts does not use the broker's CPU limit.
+  kafka-tools:
+    profiles: [loadtest]
+    image: apache/kafka:4.4.0
+    entrypoint: ["sleep", "infinity"]
+    init: true
+    stop_grace_period: 1s
+
+  # The browser scenario uses the normal Chrome and worker. Only the proxy differs: it also
+  # allows the target's fixed address.
+  egress-proxy:
+    build: !override
+      context: .
+      dockerfile: loadtest/egress-proxy/Dockerfile
+    image: sitecard-loadtest-egress-proxy
+    environment:
+      LOADTEST_TARGET_IP: 10.253.1.80
+
+  chrome:
+    cpus: 1.5
+
+  worker-browser:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: !reset null
+    networks: !override [cdp, worker-kafka]
+    mem_limit: 256m
+    cpus: 0.5
+
+  postgres:
+    ports: !reset []
+    mem_limit: 512m
+    cpus: 1.0
+
+  redis:
+    ports: !reset []
+    mem_limit: 256m
+    cpus: 0.5
+
+  # run.mjs caps Kafka at production's 1 CPU once it is healthy. With the cap from the start, the
+  # topic setup hook (ten JVM starts) runs past its 90 s timeout on an empty volume. The JVM still
+  # sizes itself for one CPU, as it does in production.
+  kafka:
+    ports: !reset []
+    environment:
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,BROWSER://kafka:29092
+      KAFKA_OPTS: -XX:ActiveProcessorCount=1
+    healthcheck:
+      interval: 30s
+      start_interval: 10s
+
+networks:
+  default:
+    internal: true
+  egress:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.253.1.0/24

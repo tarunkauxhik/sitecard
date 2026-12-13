@@ -21,3 +21,6 @@ dist/
 Thumbs.db
 .vscode/*
 !.vscode/extensions.json
+
+# Load test results
+/loadtest/output/

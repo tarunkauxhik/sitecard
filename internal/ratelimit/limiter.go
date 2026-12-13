@@ -53,15 +53,15 @@ func (l *Limiter) Close() error {
 func (l *Limiter) AllowPost(ctx context.Context, ip netip.Addr) time.Duration {
 	client := clientKey(ip)
 	return l.allow(ctx, []bucket{
-		{key: "post:minute:" + client, limit: 5, window: time.Minute},
-		{key: "post:hour:" + client, limit: 30, window: time.Hour},
-		{key: "post:global", limit: 300, window: time.Hour},
+		{key: "post:minute:" + client, limit: quota("RATE_LIMIT_POST_PER_MINUTE", 5), window: time.Minute},
+		{key: "post:hour:" + client, limit: quota("RATE_LIMIT_POST_PER_HOUR", 30), window: time.Hour},
+		{key: "post:global", limit: quota("RATE_LIMIT_POST_GLOBAL_PER_HOUR", 300), window: time.Hour},
 	})
 }
 
 // AllowGet returns zero for an admitted request, or the time until it can retry.
 func (l *Limiter) AllowGet(ctx context.Context, ip netip.Addr) time.Duration {
-	return l.allow(ctx, []bucket{{key: "get:minute:" + clientKey(ip), limit: 120, window: time.Minute}})
+	return l.allow(ctx, []bucket{{key: "get:minute:" + clientKey(ip), limit: quota("RATE_LIMIT_GET_PER_MINUTE", 120), window: time.Minute}})
 }
 
 // BrowserQuota is how many browser scans the API admits per hourly window.

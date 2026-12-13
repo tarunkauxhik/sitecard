@@ -45,9 +45,13 @@ jobs:
               - 'services/worker-fast/**'
               - 'compose.yaml'
               - '.dockerignore'
+              # internal/ssrftest checks that nothing in production refers to the load test build.
+              - '**/Dockerfile*'
+              - 'deploy/**'
+              - 'services/egress-proxy/**'
+              - 'services/chrome/**'
+              - 'loadtest/**'
               # go test ./deploy/grafana checks the dashboard against the metrics in these files.
-              - 'deploy/grafana/**'
-              - 'deploy/otel/collector.yaml'
               - 'services/ai-reporter/src/**'
               - 'services/worker-browser/src/**'
             contracts:
@@ -76,6 +80,12 @@ jobs:
               - 'internal/db/migrations/**'
               - 'cmd/migrate/**'
               - 'compose.yaml'
+            loadtest:
+              - 'loadtest/**'
+              - 'compose.yaml'
+              - 'internal/netguard/**'
+              - 'internal/ratelimit/**'
+              - 'services/egress-proxy/**'
             workflows:
               - '.github/workflows/**'
               - '.github/actions/**'
@@ -391,6 +401,37 @@ jobs:
       - name: Test deploy.sh
         run: bash deploy/deploy_test.sh
 
+  # Checks the local load test stack without running the load. The "go" job tests the production
+  # build, which has no loadtest tag.
+  loadtest:
+    needs: changes
+    if: >-
+      github.event_name == 'push' ||
+      contains(fromJSON(needs.changes.outputs.areas), 'loadtest') ||
+      contains(fromJSON(needs.changes.outputs.areas), 'workflows')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Vet and test the tagged build
+        run: |
+          go vet -tags loadtest ./...
+          go test -tags loadtest ./internal/netguard ./internal/ratelimit
+      - name: Test the runner
+        run: node --test loadtest/lib.test.mjs
+      - name: Build the load test images
+        run: >-
+          docker compose -p sitecard-loadtest -f compose.yaml -f loadtest/compose.yaml
+          --profile loadtest build api target egress-proxy
+
   image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [go, contracts, secrets, ai-reporter]
@@ -463,7 +504,7 @@ jobs:
 
   ci-ok:
     if: always()
-    needs: [changes, go, contracts, web, secrets, egress-proxy, worker-browser, browser-isolation, ai-reporter, backup, otel, image, deploy]
+    needs: [changes, go, contracts, web, secrets, egress-proxy, worker-browser, browser-isolation, ai-reporter, backup, otel, loadtest, image, deploy]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

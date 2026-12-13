@@ -33,8 +33,10 @@ compose() {
   if [[ -f releases/$release.otel.yaml ]]; then
     otel_sha=$(sha256sum <"releases/$release.otel.yaml") || return 1
   fi
+  # timeout moves Compose to a background process group. In a terminal, "compose run" would read
+  # stdin there (even with -T) and the kernel would stop it, so give it an empty stdin.
   IMAGE_SHA="$release" OTEL_CONFIG_SHA256="${otel_sha%% *}" COMPOSE_REMOVE_ORPHANS=false timeout 180 \
-    docker compose -p sitecard --env-file /dev/null -f "$config" "$@"
+    docker compose -p sitecard --env-file /dev/null -f "$config" "$@" </dev/null
 }
 
 # The collector has no healthcheck (distroless image), so "up --wait" accepts a container that
@@ -79,7 +81,7 @@ start_release() {
   fi
   if [[ $migrate == migrate ]]; then
     compose "$release" "$config" up -d --wait --wait-timeout 150 --pull never postgres kafka redis &&
-      compose "$release" "$config" run --rm --no-deps --pull never --entrypoint /migrate api || return 1
+      compose "$release" "$config" run --rm -T --no-deps --pull never --entrypoint /migrate api || return 1
   elif [[ " $apps " != *" ai-reporter "* ]]; then
     # Compose keeps orphans on rollback. Stop only the reporter if the old release predates it.
     reporters=$(docker container ls --quiet --filter 'label=com.docker.compose.project=sitecard' \

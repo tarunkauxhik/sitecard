@@ -31,12 +31,12 @@ func (g *Guard) NewHTTPClient() *http.Client {
 	}
 }
 
-func (g *Guard) newDialer() *net.Dialer {
+func (g *Guard) newDialer(privateOK bool) *net.Dialer {
 	return &net.Dialer{
 		Timeout: dialTimeout,
 		Control: func(_, address string, _ syscall.RawConn) error {
 			peer, err := netip.ParseAddrPort(address)
-			if err != nil || (peer.Port() != 80 && peer.Port() != 443) || !g.Allowed(peer.Addr()) {
+			if err != nil || (peer.Port() != 80 && peer.Port() != 443) || !g.allowed(peer.Addr(), privateOK) {
 				return &Error{Code: BlockedHost}
 			}
 			return nil
@@ -56,7 +56,7 @@ func (g *Guard) DialContext(ctx context.Context, network, address string) (net.C
 	if err != nil {
 		return nil, err
 	}
-	dialer := g.newDialer()
+	dialer := g.newDialer(privateTarget(host))
 	for _, addr := range addrs {
 		// Dial the verified DNS answer itself to avoid a second lookup.
 		var conn net.Conn
