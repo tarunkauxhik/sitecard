@@ -45,6 +45,11 @@ jobs:
               - 'services/worker-fast/**'
               - 'compose.yaml'
               - '.dockerignore'
+              # go test ./deploy/grafana checks the dashboard against the metrics in these files.
+              - 'deploy/grafana/**'
+              - 'deploy/otel/collector.yaml'
+              - 'services/ai-reporter/src/**'
+              - 'services/worker-browser/src/**'
             contracts:
               - 'contracts/**'
             web:

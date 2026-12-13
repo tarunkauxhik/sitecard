@@ -376,7 +376,7 @@ test('delivery saves once and publishes only after a report exists, including du
   let saved: ReportRecord | undefined;
   const handle = createHandler({
     async load() { return { ready: !!saved, findings }; },
-    async save(_id, result) { chain.push('save'); saved = result; },
+    async save(_id, result) { chain.push('save'); saved = result; return 1; },
   }, async () => { chain.push('generate'); return { report, source: 'fallback', model: null }; },
   async (id) => { assert.ok(saved); assert.equal(id, completion.scan_id); chain.push('notify'); });
   await handle(completion);

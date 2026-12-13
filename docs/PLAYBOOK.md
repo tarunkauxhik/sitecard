@@ -97,7 +97,7 @@ Every PR runs `changes`, `secrets` (Gitleaks), and `ci-ok`. The `changes` job us
 
 | PR check | Other paths that trigger it |
 | --- | --- |
-| `go` | Go sources and modules, `cmd/`, `internal/`, `pkg/`, Go service directories, `contracts/`, root Compose and Docker ignore file |
+| `go` | Go sources and modules, `cmd/`, `internal/`, `pkg/`, Go service directories, `contracts/`, root Compose and Docker ignore file. Also `deploy/grafana/`, `deploy/otel/collector.yaml` and the TypeScript services' `src/`, because `go test ./deploy/grafana` checks that every dashboard query reads a metric the code emits |
 | `contracts` | `contracts/` |
 | `web` | `web/`, `contracts/`, `.nvmrc` |
 | `worker-browser` | `services/worker-browser/`, `contracts/`, `.nvmrc`, root Docker ignore file |
@@ -686,6 +686,39 @@ sudo -u deploy docker stop sitecard-otel-collector-1
 
 Scans keep working. The services' exporters time out after 5 seconds in the background and drop
 their queued data. The next deploy starts the collector again.
+
+### Grafana dashboard
+
+`deploy/grafana/sitecard-dashboard.json` is the source of truth. [`SLO.md`](SLO.md) explains its
+SLO row.
+
+**Import or update it**
+
+1. Download `deploy/grafana/sitecard-dashboard.json` from `main`.
+2. In Grafana, open **Dashboards → New → Import** and upload the file. If the dashboard already
+   exists, confirm that you want to overwrite it.
+3. Pick the Prometheus data source that receives Sitecard's metrics in the **Data source** menu at
+   the top of the dashboard.
+4. Run a scan and wait two minutes. **Scans per minute by result** should show it. The error budget
+   panels draw one point an hour, so they can stay empty for the first hour. The browser quota panel
+   stays empty while `BROWSER_SCANS_ENABLED` is off.
+5. Replace the placeholder `docs/images/dashboard.png` with a real screenshot. Check that it shows no
+   account name or backend URL.
+
+**Change it**
+
+Edit it in Grafana, export the JSON, replace the file and open a PR. Every panel must keep the
+`${datasource}` variable. Run `go test ./deploy/grafana` before pushing. It fails on invalid JSON, a
+hardcoded data source, or a query that reads a metric no service emits. Metric names change on the
+way to a Prometheus backend:
+
+| In the code | In a query |
+| --- | --- |
+| dots | underscores |
+| unit `s` or `ms` | ends in `_seconds` or `_milliseconds` |
+| counter | ends in `_total` |
+| histogram | ends in `_bucket`, `_count` or `_sum` |
+| gauge with unit `1` | ends in `_ratio`, as in `kafka_consumer_group_lag_sum_ratio` |
 
 ### Frontend on Vercel
 

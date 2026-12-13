@@ -203,6 +203,14 @@ Done:
   Kafka consumer lag, and forwards to the OTLP backend in `otel-collector.env`. `task otel` runs
   it locally with a debug exporter. No alerting yet.
 
+- Step 5 observability part 2 is implemented on `feat/dashboard`.
+  `deploy/grafana/sitecard-dashboard.json` is the dashboard as code, with rows for the overview,
+  pipeline, checks, AI reporter and SLOs. [SLO.md](SLO.md) defines three 30-day targets: API
+  availability 99.5%, scan latency 95% within 60 s, and AI reports 95% within 45 s. New metrics are
+  `sitecard.http.requests`, `sitecard.ai.ready_time` and `sitecard.browser.quota_limit`. Counters the
+  dashboard reads start at zero, so the first event after a restart is counted.
+  `go test ./deploy/grafana` fails on a query that reads a metric the code doesn't emit. No alerting.
+
 Next:
 
 1. After merging `fix/otel-config-reload`, install `deploy.sh` from the merge commit and deploy that
@@ -223,6 +231,8 @@ Next:
 7. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
 8. After merging `feat/backups`, set up age, rclone, the env file and the timers on the VM
    (`PLAYBOOK.md` section 6, "Backups"). Run both services once by hand, then enable the timers.
+9. After merging and deploying `feat/dashboard`, import the dashboard (`PLAYBOOK.md` section 6,
+   "Grafana dashboard") and replace the placeholder `docs/images/dashboard.png`.
 
 Open problems:
 
@@ -237,8 +247,10 @@ Open problems:
 - Container memory limits now total about 4.03 GB, just over the ~4 GB budget, after adding the
   128 MB collector. Trim another limit or raise the budget after watching `docker stats` in
   production.
-- Telemetry has no alerts yet. Alert on `sitecard.worker.last_success` age, consumer lag, outbox
-  oldest age, DLQ messages and scan duration in observability part 2.
+- Telemetry has no alerts yet. Alert on SLO burn, `sitecard.worker.last_success` age, consumer lag,
+  outbox oldest age and DLQ messages.
+- API availability is measured inside the api, so it can't see the api being down. Add an outside
+  uptime check.
 
 Verification (2026-12-07), `feat/tls-check`. `task test` with local Postgres, Kafka, and Redis,
 `task lint`, and the web production build passed. A local scan of `github.com` reached `done`
@@ -496,3 +508,14 @@ service hash changes with the config and not with the release. It failed in all 
 no label, a label that follows the release, no hash passed, and the release SHA passed as the hash.
 With the pinned collector image in a throwaway project, a new release with the same config kept the
 container, and a changed config and a rollback each recreated it. Nothing was run on the VM.
+
+Dashboard and SLOs (2026-12-14), `feat/dashboard`. `task test` with disposable Postgres, Kafka and
+Redis (web 78, worker-browser 16, ai-reporter 86, contracts 4, none skipped), `task lint` and
+actionlint passed. Renaming a Go metric, changing a TypeScript metric's unit, disabling the
+collector's lag metric and dropping a `_ratio` suffix each made the dashboard test fail. Removing a
+zero start or the panic handling made the other new tests fail. Prometheus 3.17 confirmed the
+metric names after OTLP conversion. In a throwaway stack with the production collector config,
+Prometheus and Grafana, every panel query returned data, and the first 5xx after an api restart was
+counted. The SLO panels matched hand calculations on 35 days of synthetic data. worker-browser did
+not run in that stack, so scans with browser checks ended partial at the deadline. Nothing was run
+on the VM or against the production metrics backend.

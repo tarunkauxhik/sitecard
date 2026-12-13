@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"strconv"
 
 	"github.com/tarunkauxhik/sitecard/internal/telemetry"
 	"go.opentelemetry.io/otel/attribute"
@@ -19,13 +20,39 @@ var (
 		metric.WithDescription("Cached report hits by layer: redis or postgres"))
 	rateLimited, _ = meter.Int64Counter("sitecard.ratelimit.rejections",
 		metric.WithDescription("Requests rejected by rate limits, by route"))
+	httpRequests, _ = meter.Int64Counter("sitecard.http.requests",
+		metric.WithDescription("API responses by route and status class, without health checks"))
 )
+
+// startCounters exports the counters the dashboard and SLOs read at zero. A counter that first
+// appears at 1 looks unchanged to increase(), which would hide the first 5xx after each restart.
+func startCounters() {
+	ctx := context.Background()
+	for _, route := range []string{"POST /v1/scans", "GET /v1/scans/{id}"} {
+		countRequest(ctx, 0, route, http.StatusOK)
+		countRequest(ctx, 0, route, http.StatusInternalServerError)
+	}
+	for _, result := range []string{"created", "cached", "coalesced"} {
+		scanSubmits.Add(ctx, 0, metric.WithAttributes(attribute.String("result", result)))
+	}
+	for _, layer := range []string{"redis", "postgres"} {
+		cacheHits.Add(ctx, 0, metric.WithAttributes(attribute.String("layer", layer)))
+	}
+}
+
+func countRequest(ctx context.Context, n int64, route string, status int) {
+	if route == "" {
+		route = "unmatched"
+	}
+	httpRequests.Add(ctx, n, metric.WithAttributes(attribute.String("http.route", route),
+		attribute.String("status_class", strconv.Itoa(status/100)+"xx")))
+}
 
 func countSubmission(ctx context.Context, result string) {
 	scanSubmits.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 }
 
-// withTracing starts one server span per request, named by the route pattern so no path,
+// withTracing counts each response and starts one server span per request, named by the route pattern so no path,
 // query or client address reaches telemetry. Incoming trace headers are ignored: a public
 // caller must not choose the trace a scan joins.
 func withTracing(next http.Handler) http.Handler {
@@ -40,7 +67,16 @@ func withTracing(next http.Handler) http.Handler {
 		defer span.End()
 		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		r = r.WithContext(ctx)
+		panicked := true
+		defer func() {
+			// net/http drops the connection after a panic, so the caller got no response.
+			if panicked {
+				recorder.status = http.StatusInternalServerError
+			}
+			countRequest(ctx, 1, r.Pattern, recorder.status)
+		}()
 		next.ServeHTTP(recorder, r)
+		panicked = false
 		// ServeMux sets Pattern on the request it routed, which is r.
 		if r.Pattern != "" {
 			span.SetName(r.Pattern)

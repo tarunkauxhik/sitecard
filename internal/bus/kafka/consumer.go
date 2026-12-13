@@ -62,6 +62,8 @@ func (c *Consumer) Consume(ctx context.Context, topic, group string, handler fun
 		return fmt.Errorf("configure Kafka consumer: %w", err)
 	}
 	defer client.CloseAllowingRebalance()
+	// Export zero first: increase() misses a counter that starts at 1.
+	dlqMessages.Add(ctx, 0, metric.WithAttributes(topicAttr(topic+".dlq")))
 
 	for ctx.Err() == nil {
 		fetches := client.PollRecords(ctx, 1)
