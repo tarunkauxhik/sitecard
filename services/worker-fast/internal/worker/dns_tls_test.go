@@ -53,26 +53,38 @@ func TestHTTPRedirectFinding(t *testing.T) {
 		status   int
 		location string
 		want     string
+		evidence string
 	}{
-		{"301", 301, "https://example.com/path", "pass"},
-		{"302", 302, "https://example.com", "pass"},
-		{"307", 307, "https://EXAMPLE.COM.:443/", "pass"},
-		{"308", 308, "https://example.com/", "pass"},
-		{"303", 303, "https://example.com/", "warning"},
-		{"not a redirect", 200, "https://example.com/", "warning"},
-		{"missing response", 0, "", "warning"},
-		{"missing location", 301, "", "warning"},
-		{"invalid location", 301, "https://example.com/%zz", "warning"},
-		{"different host", 301, "https://example.com.evil.test/", "warning"},
-		{"same scheme", 301, "http://example.com/", "warning"},
-		{"relative", 301, "/secure", "warning"},
-		{"scheme relative", 301, "//example.com/", "warning"},
-		{"credentials", 301, "https://user@example.com/", "warning"},
+		{"same host", 301, "https://example.com/path", "pass", "https://example.com"},
+		{"302", 302, "https://example.com", "pass", "https://example.com"},
+		{"307 with port", 307, "https://example.com:8443/", "pass", "https://example.com:8443"},
+		{"308", 308, "https://example.com/", "pass", "https://example.com"},
+		{"apex to www", 301, "https://www.example.com/", "pass", "https://www.example.com"},
+		{"www to apex", 301, "https://python.org/", "pass", "https://python.org"},
+		{"other host", 301, "https://other.test/", "pass", "https://other.test"},
+		{"uppercase scheme", 301, "HTTPS://example.com/", "pass", "https://example.com"},
+		{"drops path, query and fragment", 301, "https://example.com/a?token=secret#b", "pass", "https://example.com"},
+		{"303", 303, "https://example.com/", "warning", "https://example.com"},
+		{"not a redirect", 200, "https://example.com/", "warning", "https://example.com"},
+		{"missing response", 0, "", "warning", ""},
+		{"missing location", 301, "", "warning", ""},
+		{"invalid location", 301, "https://example.com/%zz", "warning", ""},
+		{"http to http", 301, "http://www.example.com/a?token=secret", "warning", "http://www.example.com"},
+		{"relative", 301, "/secure", "warning", ""},
+		{"scheme relative", 301, "//example.com/", "warning", ""},
+		{"no host", 301, "https:///secure", "warning", ""},
+		{"port without host", 301, "https://:443/", "warning", ""},
+		{"userinfo", 301, "https://user:secret@example.com/", "warning", "https://example.com"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := httpRedirectFinding("example.com", tt.status, tt.location)
-			if got.Severity != tt.want || tt.want == "warning" && got.Title != "HTTP does not redirect to HTTPS" {
-				t.Fatalf("redirect finding = %+v, want %s", got, tt.want)
+			got := httpRedirectFinding(tt.status, tt.location)
+			title := "HTTP redirects to HTTPS"
+			if tt.want == "warning" {
+				title = "HTTP does not redirect to HTTPS"
+			}
+			want := Finding{ID: "dns_tls.redirect", Severity: tt.want, Title: title, Evidence: tt.evidence}
+			if got != want {
+				t.Fatalf("redirect finding = %+v, want %+v", got, want)
 			}
 		})
 	}

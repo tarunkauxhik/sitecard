@@ -321,7 +321,7 @@ events. Their IDs and findings remain available.
 | Vercel | rendered report pages | revalidate on rescan | zero VM load for page views |
 | Cloudflare | `GET /v1/reports/:domain` | 5 min, purge on rescan | viral links never reach the VM |
 | Redis report cache | `cache:url:<sha256(url)>` → scan ID | 24 h, set after an eligible scan commits | reuse recent reports |
-| Postgres report cache | latest eligible scan for the normalized URL | completion less than 24 h ago | fallback on an empty, invalid, or unavailable Redis entry |
+| Postgres report cache | latest eligible scan for the normalized URL with a report at the current `ScoreVersion` | completion less than 24 h ago | fallback on an empty, invalid, or unavailable Redis entry |
 | Redis in-flight key | `inflight:url:<sha256(url)>` → scan ID | 60 s, or release on completion or a failed create | find an active scan quickly |
 | Redis fresh quota | `fresh:url:<sha256(url)>` | 10 min from the first allowed fresh request | limit repeat scans |
 | AI report cache | SHA-256 of prompt version, model and sorted findings → validated report | 7 days | reuse an answer for identical findings |

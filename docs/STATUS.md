@@ -538,3 +538,15 @@ on the VM or against the production metrics backend.
 Launch README (2026-12-14), `docs/launch`. The three commands under "Run locally" ran against an empty
 Compose project, and a scan of `example.com` reached `done` with all three fast checks. `task test` with local
 Postgres, Kafka and Redis and `task lint` passed.
+
+HTTPS redirect false positive (2026-12-15), `fix/redirect-check`. `dns_tls.redirect` passed only when
+the HTTPS target had the scanned hostname, so `http://python.org` redirecting to
+`https://www.python.org/` got a warning. It now passes for a 301, 302, 307 or 308 to any absolute
+https URL without userinfo, and shows the target's scheme and host as evidence. `ScoreVersion` is 3.
+The report cache ignored that version before. Now Redis and Postgres reuse a scan only when its
+report has the current version, so the first scan of each URL after the deploy runs again. Old report
+links still work. The redirect cases failed on the old check, and the new cache test failed without
+the version rule. `task test` with local Postgres, Kafka and Redis (contracts 4, web 78,
+worker-browser 16, ai-reporter 86, none skipped) and `task lint` passed. On Windows, run `task test`
+from `C:\`, because Vitest fails to load the web tests from a lowercase `c:\` path. Merged as #45.
+Next: scan `http://python.org` in production and check that the redirect finding passes.

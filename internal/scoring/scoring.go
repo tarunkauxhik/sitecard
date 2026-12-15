@@ -6,7 +6,9 @@ import (
 	"strings"
 )
 
-const ScoreVersion = 2
+// ScoreVersion changes when scoring or a scored check changes. Reports from
+// another version are not reused from the cache.
+const ScoreVersion = 3
 
 type Finding struct {
 	ID       string          `json:"id"`

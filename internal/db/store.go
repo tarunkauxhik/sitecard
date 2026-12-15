@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,12 +20,14 @@ import (
 
 const queryTimeout = 3 * time.Second
 
-const cacheEligibleChecks = `cardinality(expected_checks) > 0 AND NOT EXISTS (
+var cacheEligibleChecks = `cardinality(expected_checks) > 0 AND NOT EXISTS (
 	SELECT 1 FROM unnest(expected_checks) AS expected(name)
 	WHERE NOT EXISTS (
 		SELECT 1 FROM findings f WHERE f.scan_id = scans.id AND f."check" = expected.name
 		AND (f.status = 'ok' OR (f.status = 'blocked' AND f.payload->'blocked_by_bot_protection' = 'true'::jsonb))
 	)
+) AND EXISTS (
+	SELECT 1 FROM reports r WHERE r.scan_id = scans.id AND r.score_version = ` + strconv.Itoa(scoring.ScoreVersion) + `
 )`
 
 var ErrScanNotFound = errors.New("scan not found")

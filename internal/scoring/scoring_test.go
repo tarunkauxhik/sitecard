@@ -6,8 +6,8 @@ import (
 )
 
 func TestCalculate(t *testing.T) {
-	if ScoreVersion != 2 {
-		t.Fatalf("ScoreVersion = %d, want 2", ScoreVersion)
+	if ScoreVersion != 3 {
+		t.Fatalf("ScoreVersion = %d, want 3", ScoreVersion)
 	}
 	headers := func(severities ...string) CheckResult {
 		return result("headers", "ok", severities...)
