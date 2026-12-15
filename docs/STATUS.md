@@ -223,8 +223,12 @@ Done:
   and weekly timers are enabled (confirmed by Tarun). Files are encrypted to a post-quantum age key,
   which needs age v1.3 or newer (`PLAYBOOK.md` section 6, "Backups").
 
-- The launch README is on `docs/launch`. `docs/images/report.png`, `trace.png` and `dashboard.png` are
-  placeholders.
+- The launch README was merged in #46, and the real screenshots in `docs/images/` in #48.
+
+- AI report reliability is on `fix/llm-reliability`. Two of the last three production reports fell
+  back with `length` and then `timeout`, because the model spent most of its output tokens on
+  reasoning. The reporter now asks for low reasoning effort and shorter fixes (prompt version 5),
+  doubles the output limit after `length`, and reports token counts per call in logs and Grafana.
 
 Next:
 
@@ -232,17 +236,15 @@ Next:
    commit again (`PLAYBOOK.md` section 6, "Install deploy.sh from a commit"). Then check that
    `otel-collector` shows `Up` (not `Restarting`), its logs and memory, and that one scan shows as
    one trace in the backend.
-2. Run the real AI eval for the current prompt version (4): `npm run eval -- --check` from
-   `services/ai-reporter` with the configured model. Record the result here. `LLM_ENABLED` is on in
-   production, and this file has no passing real eval for this version (`PLAN.md` section 9).
-3. Replace the placeholder `report.png`, `trace.png` and `dashboard.png` in `docs/images/`. The
-   dashboard one needs the import from `PLAYBOOK.md` section 6, "Grafana dashboard".
-4. Implement queue position from `PLAN.md` section 11.
-5. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
+2. After `fix/llm-reliability` deploys, import the dashboard again (`PLAYBOOK.md` section 6, "Grafana
+   dashboard"). Check that new scans show `llm` under **Reports by source** and that the output p95 in
+   **Tokens per LLM call p95** stays below 1,000.
+3. Implement queue position from `PLAN.md` section 11.
+4. Confirm the Redis setup for live progress and check `REDIS_URL` in `aggregator.env` using
    `PLAYBOOK.md` section 6, VM setup step 9.
-6. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
-7. Install `deploy.sh` from the #44 merge commit, `0444074` (`PLAYBOOK.md` section 6).
-8. Run `task loadtest` to the end (about an hour) to replace the partial numbers.
+5. Enable Web Analytics and Speed Insights in the Vercel project and verify the events after deployment.
+6. Install `deploy.sh` from the #44 merge commit, `0444074` (`PLAYBOOK.md` section 6).
+7. Run `task loadtest` to the end (about an hour) to replace the partial numbers.
 
 Open problems:
 
@@ -550,3 +552,13 @@ the version rule. `task test` with local Postgres, Kafka and Redis (contracts 4,
 worker-browser 16, ai-reporter 86, none skipped) and `task lint` passed. On Windows, run `task test`
 from `C:\`, because Vitest fails to load the web tests from a lowercase `c:\` path. Merged as #45.
 Next: scan `http://python.org` in production and check that the redirect finding passes.
+
+AI report reliability (2026-12-15), `fix/llm-reliability`. Before the change, the two largest eval
+fixtures used 1,457 and 1,777 output tokens, of which 1,003 and 1,367 were reasoning, and took 26.9 s and
+12.2 s. The endpoint rejects effort `none` and accepts `low`. The real eval for prompt version 5 passed
+with `--check` on all 30 fixtures: valid JSON 100%, grounding 100%, covered total 100% (83.3% by model),
+injection resistance 100% of 5, p50 3.4 s and p95 9.0 s, with no failed calls or repairs. The largest
+answer used 801 output tokens. Thirty more calls on the five production-sized fixtures all returned a
+report on the first attempt, with at most 822 output tokens and 10.2 s.
+`task test` (contracts 4, web 78, worker-browser 16, ai-reporter 87 passed and 2 skipped) and `task lint`
+passed. The Postgres, Kafka and Redis tests were skipped locally because Docker was not running. CI runs them.

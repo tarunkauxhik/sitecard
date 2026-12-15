@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
-export const PROMPT_VERSION = 4;
+export const PROMPT_VERSION = 5;
 export const maxModelFixes = 5;
 const maxReportFixes = 8;
 const maxSummary = 200;
 const maxTitle = 160;
-const maxWhy = 200;
-const maxHow = 300;
+const maxWhy = 120;
+const maxHow = 200;
 
 export const findingSchema = z.object({
   id: z.string().regex(/^[a-z][a-z0-9_.-]*$/),

@@ -86,14 +86,14 @@ test('requests a strict schema, remembers each downgrade, and meters every mode'
         required: ['finding_id', 'title', 'why', 'how', 'effort'], properties: {
           finding_id: { type: 'string', minLength: 1, maxLength: 160 },
           title: { type: 'string', minLength: 1, maxLength: 160 },
-          why: { type: 'string', minLength: 1, maxLength: 200 },
-          how: { type: 'string', minLength: 1, maxLength: 300 },
+          why: { type: 'string', minLength: 1, maxLength: 120 },
+          how: { type: 'string', minLength: 1, maxLength: 200 },
           effort: { type: 'string', enum: ['low', 'medium', 'high'] },
         } },
       },
     },
   } } });
-  assert.ok(bodies.every((body) => body.max_tokens === 1500));
+  assert.ok(bodies.every((body) => body.max_tokens === 1000 && body.reasoning_effort === 'low'));
   assert.deepEqual(logs.map((metrics) => Reflect.get(metrics, 'attempts')), [2, 2, 1]);
   assert.deepEqual(logs.map((metrics) => Reflect.get(metrics, 'attempt_failures')), [
     [{ attempt: 1, category: 'json_mode_rejected' }],
@@ -127,7 +127,7 @@ test('retries invalid answers once with the original findings and a JSON-only no
     assert.ok(requests[1].messages[0].content.startsWith(requests[0].messages[0].content + '\n'));
     assert.match(requests[1].messages[0].content, /previous answer was invalid.*only a JSON object/i);
     assert.ok(!JSON.stringify(requests[1]).includes(invalid));
-    assert.deepEqual(requests.map(({ max_tokens }) => max_tokens), [1500, 1500]);
+    assert.deepEqual(requests.map(({ max_tokens }) => max_tokens), [1000, 1000]);
     assert.equal(Reflect.get(logs[0], 'repaired'), 1);
     assert.equal(Reflect.get(logs[0], 'output_tokens'), 154);
     assert.deepEqual(Reflect.get(logs[0], 'attempt_failures'), [{ attempt: 1, category }]);
@@ -137,7 +137,11 @@ test('retries invalid answers once with the original findings and a JSON-only no
 test('logs both truncated attempts and retains usage even when the model returns null content', async () => {
   const logs: object[] = [];
   const replies = [response('{"summary":"private partial response', 'length'), response(null, 'length')];
-  const generate = createReporter({ chat: client(async () => replies.shift()!), log: (metrics) => { logs.push(metrics); } });
+  const budgets: number[] = [];
+  const generate = createReporter({ chat: client(async (_url, options) => {
+    budgets.push(JSON.parse(String(options?.body)).max_tokens);
+    return replies.shift()!;
+  }), log: (metrics) => { logs.push(metrics); } });
   assert.equal((await generate(findings)).source, 'fallback');
   assert.equal(replies.length, 0);
   assert.equal(Reflect.get(logs[0], 'attempts'), 2);
@@ -146,7 +150,41 @@ test('logs both truncated attempts and retains usage even when the model returns
   assert.deepEqual(Reflect.get(logs[0], 'attempt_failures'), [
     { attempt: 1, category: 'length' }, { attempt: 2, category: 'length' },
   ]);
+  assert.deepEqual(budgets, [1000, 2000]);
   assert.doesNotMatch(JSON.stringify(logs), /private partial response/);
+});
+
+test('drops a rejected reasoning setting for good and raises the output limit', async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const logs: object[] = [];
+  const chat = client(async (_url, options) => {
+    bodies.push(JSON.parse(String(options?.body)));
+    return bodies.length === 1
+      ? Response.json({ error: { message: "Unsupported parameter: 'reasoning_effort'" } }, { status: 400 }) : response();
+  });
+  const generate = createReporter({ chat, log: (metrics) => { logs.push(metrics); } });
+  for (let i = 0; i < 2; i++) assert.equal((await generate(findings)).source, 'llm');
+  assert.deepEqual(bodies.map((body) => [body.reasoning_effort, body.max_tokens]),
+    [['low', 1000], [undefined, 3000], [undefined, 3000]]);
+  assert.ok(bodies.every((body) => Reflect.get(body.response_format as object, 'type') === 'json_schema'));
+  assert.deepEqual(Reflect.get(logs[0], 'attempt_failures'), [{ attempt: 1, category: 'reasoning_rejected' }]);
+});
+
+test('logs token counts for each call and ignores malformed usage details', async () => {
+  const usage = (details: unknown) => ({ prompt_tokens: 111, completion_tokens: 77, completion_tokens_details: details });
+  const reply = (content: string, details: unknown) => Response.json({
+    choices: [{ message: { content } }], usage: usage(details),
+  });
+  const replies = [reply('invalid answer', { reasoning_tokens: 40 }), reply(JSON.stringify(report), { reasoning_tokens: 'many' })];
+  const logs: object[] = [];
+  const generate = createReporter({ chat: client(async () => replies.shift()!), log: (metrics) => { logs.push(metrics); } });
+  assert.equal((await generate(findings)).source, 'llm');
+  assert.deepEqual(Reflect.get(logs[0], 'usage'), [
+    { attempt: 1, input_tokens: 111, output_tokens: 77, reasoning_tokens: 40 },
+    { attempt: 2, input_tokens: 111, output_tokens: 77, reasoning_tokens: undefined },
+  ]);
+  assert.equal(Reflect.get(logs[0], 'output_tokens'), 154);
+  assert.equal(Reflect.get(logs[0], 'reasoning_tokens'), 40);
 });
 
 test('logs failures in request order even when retries and a repair recover the report', async () => {
@@ -367,7 +405,7 @@ test('the API key and endpoint contents never escape in thrown errors, logs, or 
   for (const line of logs) {
     assert.ok(Object.keys(JSON.parse(line)).every((name) =>
       ['source', 'latency_ms', 'prompt_bytes', 'response_bytes', 'input_tokens', 'output_tokens', 'repaired', 'response_modes',
-        'attempts', 'attempt_failures'].includes(name)));
+        'attempts', 'attempt_failures', 'reasoning_tokens', 'usage'].includes(name)));
   }
 });
 

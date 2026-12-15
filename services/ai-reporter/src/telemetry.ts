@@ -70,6 +70,12 @@ export const aiLatency = meter.createHistogram('sitecard.ai.latency', {
   description: 'Time to produce an AI report, by source', unit: 'ms',
   advice: { explicitBucketBoundaries: [50, 250, 500, 1000, 2500, 5000, 10000, 15000, 20000, 25000, 30000] },
 });
+// Output counts include reasoning. The output limits in llm.ts are bucket boundaries, so calls that
+// reach one stand out.
+export const aiTokens = meter.createHistogram('sitecard.ai.tokens', {
+  description: 'Tokens per answered LLM call by type: input, output or reasoning', unit: '{token}',
+  advice: { explicitBucketBoundaries: [100, 250, 500, 750, 1000, 1500, 2000, 3000, 6000] },
+});
 // Measured by Postgres from scan completion to the stored report, so it includes queueing.
 export const aiReadyTime = meter.createHistogram('sitecard.ai.ready_time', {
   description: 'Time from scan completion to a stored AI report', unit: 's',

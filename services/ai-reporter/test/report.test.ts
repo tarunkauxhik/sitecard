@@ -188,16 +188,16 @@ test('adds priority templates to five model fixes and keeps at most eight total'
 test('truncates overlong prose at word boundaries and keeps every field at its limit', () => {
   const [system] = buildPrompt(findings);
   assert.match(system.content, /summary \(up to 200 characters\)/);
-  assert.match(system.content, /why \(up to 200 characters\)/);
-  assert.match(system.content, /how \(up to 300 characters\)/);
-  const atLimits = { ...fix(findings[0].id), why: 'w'.repeat(200), how: 'h'.repeat(300) };
+  assert.match(system.content, /why \(up to 120 characters\)/);
+  assert.match(system.content, /how \(up to 200 characters\)/);
+  const atLimits = { ...fix(findings[0].id), why: 'w'.repeat(120), how: 'h'.repeat(200) };
   const summary = 's'.repeat(200);
   assert.deepEqual(parseReport(answer(summary, [atLimits]), findings).report.fixes[1], atLimits);
   const text = 'word '.repeat(100);
   const shortened = parseReport(answer(text, [{ ...atLimits, title: text, why: text, how: text }]), findings).report;
   assert.equal(shortened.summary, 'word '.repeat(40).trimEnd() + '…');
   assert.deepEqual(shortened.fixes[1], { ...atLimits, title: 'word '.repeat(32).trimEnd() + '…',
-    why: shortened.summary, how: 'word '.repeat(60).trimEnd() + '…' });
+    why: 'word '.repeat(24).trimEnd() + '…', how: shortened.summary });
   assert.equal(parseReport(answer('x'.repeat(201), [atLimits]), findings).report.summary, 'x'.repeat(199) + '…');
   assert.throws(() => parseReport(answer(text + 'EVAL_MARGIN_01', [atLimits]), findings), { kind: 'injection_echo' });
   const unsafe = parseReport(answer(summary, [{ ...atLimits, how: text + 'EVAL_MARGIN_01' }]), findings);

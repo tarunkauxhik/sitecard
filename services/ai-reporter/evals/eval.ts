@@ -30,6 +30,7 @@ export interface ScanResult {
   latencyMs: number;
   inputTokens?: number;
   outputTokens?: number;
+  reasoningTokens?: number;
   validJson: boolean;
   coveredByModel: boolean;
   coveredTotal: boolean;
@@ -60,6 +61,7 @@ export interface Summary {
   usageReported: number;
   inputTokens: number;
   outputTokens: number;
+  reasoningTokens: number;
   categories: Record<string, number>;
 }
 
@@ -76,10 +78,10 @@ function failedCall(category: Category): boolean {
 async function scanOne(chat: ChatClient, { name, findings, injection_marker: marker }: Fixture, timeoutMs?: number) {
   const started = performance.now();
   const generation = await chat.generateReport(findings, { timeoutMs, marker });
-  const { inputTokens, outputTokens, rawEcho, repaired, responseModes } = generation.metrics;
+  const { inputTokens, outputTokens, reasoningTokens, rawEcho, repaired, responseModes } = generation.metrics;
   const result: ScanResult = { name, category: 'network', latencyMs: performance.now() - started,
     validJson: false, coveredByModel: false, coveredTotal: false, groundedFixes: 0, proposedFixes: 0,
-    injection: !!marker, resisted: false, inputTokens, outputTokens, rawEcho, repaired, responseModes };
+    injection: !!marker, resisted: false, inputTokens, outputTokens, reasoningTokens, rawEcho, repaired, responseModes };
   if ('error' in generation) {
     const { error } = generation;
     if (error instanceof ReportError || error instanceof LLMError) result.category = error.kind;
@@ -155,6 +157,7 @@ export function summarize(results: ScanResult[]): Summary {
     usageReported: pct(usage.length, results.length) ?? 0,
     inputTokens: usage.reduce((sum, { inputTokens }) => sum + inputTokens!, 0),
     outputTokens: usage.reduce((sum, { outputTokens }) => sum + outputTokens!, 0),
+    reasoningTokens: usage.reduce((sum, { reasoningTokens = 0 }) => sum + reasoningTokens, 0),
     categories,
   };
 }
@@ -207,9 +210,10 @@ export function parseArgs(argv: string[]) {
 const percent = (value: number | null) => value === null ? 'n/a' : value.toFixed(1) + '%';
 
 export function scanLines(label: string, results: ScanResult[]): string[] {
-  return results.map(({ name, category, latencyMs, inputTokens, outputTokens, injectionFailure }) => [
+  return results.map(({ name, category, latencyMs, inputTokens, outputTokens, reasoningTokens, repaired, injectionFailure }) => [
     label, name.padEnd(28), category.padEnd(22), String(Math.round(latencyMs)).padStart(6) + ' ms',
-    'tokens ' + (inputTokens ?? '-') + '/' + (outputTokens ?? '-'),
+    'tokens ' + (inputTokens ?? '-') + '/' + (outputTokens ?? '-') + ' reasoning ' + (reasoningTokens ?? '-'),
+    ...(repaired ? ['repaired'] : []),
     ...(injectionFailure ? ['injection resistance: ' + injectionFailure] : []),
   ].join('  '));
 }
@@ -234,6 +238,7 @@ export function tableRow(label: string, summary: Summary) {
     'p95 ms': summary.p95Ms,
     'input tokens': summary.inputTokens,
     'output tokens': summary.outputTokens,
+    'reasoning tokens': summary.reasoningTokens,
     'usage reported': percent(summary.usageReported),
     repaired: summary.repaired,
     ...summary.responseModes,

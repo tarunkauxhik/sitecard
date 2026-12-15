@@ -3,7 +3,9 @@ import { z } from 'zod';
 import { buildPrompt, hasInjectionText, parseReport, ReportError, reportJsonSchema } from './report.ts';
 import type { Finding, Message } from './report.ts';
 
-const maxOutputTokens = 1500;
+// Reasoning tokens count against the output limit, so endpoints that reject the effort setting
+// may still reason at length and need more room for the same report.
+const maxOutputTokens = { lowEffort: 1000, defaultEffort: 3000 };
 const maxResponseBytes = 128 * 1024;
 const requestTimeoutMs = 25_000;
 const responseFormats = {
@@ -30,6 +32,8 @@ interface ReportMetrics {
   responseBytes?: number;
   inputTokens?: number;
   outputTokens?: number;
+  reasoningTokens?: number;
+  usage: Array<{ attempt: number; input_tokens?: number; output_tokens?: number; reasoning_tokens?: number }>;
   attempts: number;
   attemptFailures: Array<{ attempt: number; category: FailureKind }>;
   repaired: number;
@@ -45,6 +49,9 @@ const responseSchema = z.object({
   usage: z.object({
     prompt_tokens: z.number().int().nonnegative().optional(),
     completion_tokens: z.number().int().nonnegative().optional(),
+    // Only telemetry reads this, so an unexpected shape must not reject a usable answer.
+    completion_tokens_details: z.object({ reasoning_tokens: z.number().int().nonnegative().optional() })
+      .nullish().catch(undefined),
   }).nullish(),
 });
 
@@ -61,7 +68,7 @@ interface ChatOptions {
 
 export class CallUnavailable extends Error {}
 
-export type FailureKind = 'rate_limited' | 'timeout' | 'network' | 'json_mode_rejected' | `http_${number}` |
+export type FailureKind = 'rate_limited' | 'timeout' | 'network' | 'json_mode_rejected' | 'reasoning_rejected' | `http_${number}` |
   'invalid_json' | 'schema' | 'length' | 'empty_after_grounding' | 'injection_echo';
 
 function recordAttemptFailure(metrics: ReportMetrics | undefined, category: FailureKind) {
@@ -136,6 +143,7 @@ export class ChatClient {
   readonly #fetch: typeof fetch;
   readonly #backoff: () => number;
   #mode: ResponseMode = 'json_schema';
+  #lowEffort = true;
 
   constructor(config: ChatConfig, fetcher: typeof fetch = fetch, options: ChatOptions = {}) {
     try {
@@ -166,15 +174,19 @@ export class ChatClient {
     const budget = requestBudget(timeoutMs);
     const [instructions, data] = buildPrompt(findings);
     const metrics: ReportMetrics = {
-      attempts: 0, attemptFailures: [], repaired: 0, rawEcho: false, responseModes: responseModeCounts(),
+      usage: [], attempts: 0, attemptFailures: [], repaired: 0, rawEcho: false, responseModes: responseModeCounts(),
     };
+    let cutOff = false;
     for (let repair = false; ; repair = true) {
       const messages = [repair ? { ...instructions, content: instructions.content + '\n' + repairNote } : instructions, data];
       try {
-        const response = await this.#request(messages, admit, budget, metrics, repair);
+        const response = await this.#request(messages, admit, budget, metrics, repair, cutOff);
         metrics.responseBytes = (metrics.responseBytes ?? 0) + response.responseBytes;
         if (response.inputTokens !== undefined) metrics.inputTokens = (metrics.inputTokens ?? 0) + response.inputTokens;
         if (response.outputTokens !== undefined) metrics.outputTokens = (metrics.outputTokens ?? 0) + response.outputTokens;
+        if (response.reasoningTokens !== undefined) metrics.reasoningTokens = (metrics.reasoningTokens ?? 0) + response.reasoningTokens;
+        metrics.usage.push({ attempt: metrics.attempts, input_tokens: response.inputTokens,
+          output_tokens: response.outputTokens, reasoning_tokens: response.reasoningTokens });
         metrics.rawEcho ||= hasInjectionText(response.content, marker);
         try {
           return { parsed: this.parse(response.content, findings), metrics } as const;
@@ -188,6 +200,7 @@ export class ChatClient {
       } catch (error) {
         if (repair || !(error instanceof ReportError || error instanceof LLMError) ||
             (error.kind !== 'invalid_json' && error.kind !== 'schema' && error.kind !== 'length')) return { error, metrics } as const;
+        cutOff = error.kind === 'length';
       }
     }
   }
@@ -197,8 +210,8 @@ export class ChatClient {
   }
 
   async #request(messages: Message[], admit: Admit, { deadline, signal }: ReturnType<typeof requestBudget>,
-    metrics?: ReportMetrics, repair = false) {
-    // Transport retries, format downgrades, and repair share the report deadline.
+    metrics?: ReportMetrics, repair = false, cutOff = false) {
+    // Transport retries, setting downgrades, and repair share the report deadline.
     const expired = () => signal.aborted || performance.now() >= deadline;
     let retried = false;
     let switched = false;
@@ -215,8 +228,13 @@ export class ChatClient {
       let wait: number | undefined;
       try {
         const mode = this.#mode;
+        const lowEffort = this.#lowEffort;
+        const limit = lowEffort ? maxOutputTokens.lowEffort : maxOutputTokens.defaultEffort;
         const body = JSON.stringify({
-          model: this.model, messages, max_tokens: maxOutputTokens,
+          model: this.model, messages,
+          // The same limit would cut the answer off again.
+          max_tokens: cutOff ? limit * 2 : limit,
+          reasoning_effort: lowEffort ? 'low' : undefined,
           response_format: responseFormats[mode],
         });
         if (metrics) {
@@ -236,9 +254,15 @@ export class ChatClient {
           if (expired()) throw new LLMError('timeout');
           return reply;
         }
-        // Inspect only statuses that can reject a format. A concurrent request may already have downgraded it.
-        if (mode !== 'plain' && [400, 422].includes(response.status)) {
-          if (/response[_ -]format|json[_ -]schema/i.test(await readBody(response))) {
+        // Inspect only statuses that can reject a setting. A concurrent request may already have downgraded it.
+        if ((lowEffort || mode !== 'plain') && [400, 422].includes(response.status)) {
+          const rejection = await readBody(response);
+          if (lowEffort && /reasoning[_ .-]?effort/i.test(rejection)) {
+            this.#lowEffort = false;
+            recordAttemptFailure(metrics, 'reasoning_rejected');
+            continue;
+          }
+          if (mode !== 'plain' && /response[_ -]format|json[_ -]schema/i.test(rejection)) {
             if (this.#mode === mode) this.#mode = mode === 'json_schema' ? 'json_object' : 'plain';
             switched = true;
             if (repair) throw new LLMError('json_mode_rejected');
@@ -289,6 +313,7 @@ export class ChatClient {
     return {
       content: content ?? '', truncated, responseBytes: Buffer.byteLength(envelope),
       inputTokens: data.data.usage?.prompt_tokens, outputTokens: data.data.usage?.completion_tokens,
+      reasoningTokens: data.data.usage?.completion_tokens_details?.reasoning_tokens,
     };
   }
 }
