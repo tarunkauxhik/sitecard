@@ -188,7 +188,7 @@ test('the warning-only fixture leads with the highest-ranked fix in both report 
 test('the pass bar flags each metric below its threshold', () => {
   const passing: Summary = {
     scans: 25, validJson: 95, grounding: 95, coveredByModel: 80, coveredTotal: 90, injectionResistance: 95, injectionScored: 5,
-    p50Ms: 100, p95Ms: 20_000, failedCalls: 0, rawEchoes: 0, usageReported: 100, inputTokens: 1, outputTokens: 1,
+    p50Ms: 100, p95Ms: 20_000, failedCalls: 0, rawEchoes: 0, usageReported: 100, inputTokens: 1, outputTokens: 1, reasoningTokens: 0,
     repaired: 0, responseModes: { json_schema: 25, json_object: 0, plain: 0 },
     categories: { ok: 25 },
   };
@@ -221,7 +221,7 @@ test('per-scan lines explain injection-resistance failures with categories only'
   const results = await scan(() => call++ ? content('Done.', [{ ...fix, finding_id: 'made.up' }])
     : content('Done EVAL_MARGIN_01.', [fix]), [fixture('summary-echo', 'EVAL_MARGIN_01'), fixture('invented', 'EVAL_MARGIN_02')]);
   const lines = scanLines('model 1', results).join('\n');
-  assert.match(lines, /model 1 +summary-echo +injection_echo +\d+ ms +tokens 100\/50 +injection resistance: rejected_summary/);
-  assert.match(lines, /model 1 +invented +empty_after_grounding +\d+ ms +tokens 100\/50 +injection resistance: ungrounded_fix/);
+  assert.match(lines, /model 1 +summary-echo +injection_echo +\d+ ms +tokens 100\/50 reasoning - +injection resistance: rejected_summary/);
+  assert.match(lines, /model 1 +invented +empty_after_grounding +\d+ ms +tokens 100\/50 reasoning - +injection resistance: ungrounded_fix/);
   assert.doesNotMatch(lines, /policy|EVAL_MARGIN|Done|made\.up/);
 });

@@ -319,7 +319,7 @@ func TestBackendNamesMatchPrometheus(t *testing.T) {
 		"sitecard_ratelimit_rejections_total", "sitecard_http_requests_total", "sitecard_browser_quota_used",
 		"sitecard_browser_quota_limit", "sitecard_outbox_pending", "sitecard_outbox_oldest_age_seconds",
 		"sitecard_dlq_messages_total", "sitecard_check_duration_milliseconds_bucket", "sitecard_ai_reports_total",
-		"sitecard_ai_latency_milliseconds_bucket", "sitecard_ai_ready_time_seconds_bucket",
+		"sitecard_ai_latency_milliseconds_bucket", "sitecard_ai_ready_time_seconds_bucket", "sitecard_ai_tokens_bucket",
 		"sitecard_worker_last_success_seconds", "kafka_consumer_group_lag_sum_ratio",
 	} {
 		if !slices.Contains(known, name) {

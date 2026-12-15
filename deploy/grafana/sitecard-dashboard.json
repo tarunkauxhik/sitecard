@@ -1088,6 +1088,72 @@
       ]
     },
     {
+      "id": 25,
+      "type": "timeseries",
+      "title": "Tokens per LLM call p95",
+      "description": "Output includes reasoning. An output p95 near 1,000 means answers are reaching the first limit and being cut off.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 52
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95, sum by (le, type) (rate(sitecard_ai_tokens_bucket[$window])))",
+          "legendFormat": "{{type}}",
+          "range": true,
+          "instant": false,
+          "interval": "60s"
+        }
+      ]
+    },
+    {
       "id": 18,
       "type": "row",
       "title": "SLOs (30 days, see docs/SLO.md)",
@@ -1096,7 +1162,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 52
+        "y": 60
       },
       "panels": []
     },
@@ -1113,7 +1179,7 @@
         "h": 6,
         "w": 6,
         "x": 0,
-        "y": 53
+        "y": 61
       },
       "fieldConfig": {
         "defaults": {
@@ -1182,7 +1248,7 @@
         "h": 6,
         "w": 18,
         "x": 6,
-        "y": 53
+        "y": 61
       },
       "fieldConfig": {
         "defaults": {
@@ -1262,7 +1328,7 @@
         "h": 6,
         "w": 6,
         "x": 0,
-        "y": 59
+        "y": 67
       },
       "fieldConfig": {
         "defaults": {
@@ -1331,7 +1397,7 @@
         "h": 6,
         "w": 18,
         "x": 6,
-        "y": 59
+        "y": 67
       },
       "fieldConfig": {
         "defaults": {
@@ -1411,7 +1477,7 @@
         "h": 6,
         "w": 6,
         "x": 0,
-        "y": 65
+        "y": 73
       },
       "fieldConfig": {
         "defaults": {
@@ -1480,7 +1546,7 @@
         "h": 6,
         "w": 18,
         "x": 6,
-        "y": 65
+        "y": 73
       },
       "fieldConfig": {
         "defaults": {

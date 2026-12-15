@@ -498,8 +498,8 @@ ADRs live in `docs/adr/`. Planned:
   chooses the most important findings, critical first.
 - If direct JSON parsing fails, the reporter extracts the first balanced JSON object. Zod validates
   the report in every response mode. The reporter shortens overlong prose with an ellipsis at the
-  previous word boundary when available. The limits are 200 characters for `summary` and `why`,
-  160 for `title`, and 300 for `how`. Each proposed fix also requires `finding_id` and `effort`
+  previous word boundary when available. The limits are 200 characters for `summary` and `how`,
+  160 for `title`, and 120 for `why`. Each proposed fix also requires `finding_id` and `effort`
   (`low`, `medium`, or `high`). The reporter drops invalid fixes and fixes for unknown or passing
   findings. It adds a fix marked `source: "template"` for each uncovered critical or warning
   finding. The final report keeps up to eight fixes, with critical first, then warnings and
@@ -509,14 +509,18 @@ ADRs live in `docs/adr/`. Planned:
 - The service supports any OpenAI-compatible chat completions endpoint. Set `LLM_BASE_URL`,
   `LLM_MODEL` and `LLM_API_KEY`. It requests strict `json_schema` output using the generated Zod
   schema. If a 400 or 422 rejects the format, it tries `json_object` and then plain text, remembering
-  the downgrade for subsequent calls. Each response has a 1,500-token output limit.
+  the downgrade for subsequent calls.
+- Reasoning tokens count against the output limit, so the request sends `reasoning_effort: "low"`
+  with a 1,000-token limit. If a 400 or 422 names that setting, the reporter drops it for subsequent
+  calls and uses a 3,000-token limit. A repair after `length` doubles the limit.
 - The client retries once after a 429, a 5xx or a network error. It waits for `Retry-After`
   (seconds or an HTTP date) or 0.5–1 s, and skips the retry when the wait would pass the 25 s
   deadline. Invalid JSON, an invalid report schema, or unusable output with `finish_reason: "length"`
   gets one repair request within the same 25 s budget. The request sends the same findings and a short
   JSON-only reminder. Each HTTP attempt takes a quota slot. Logs record the attempt count, ordered
   `attempt_failures` entries with the one-based attempt number and category, mode and repair counts,
-  sizes, reported token counts, source and latency. Failure entries contain no prompt, response or
+  sizes, source, latency, and the input, output and reasoning tokens each answered call reported
+  (`usage`). The `sitecard.ai.tokens` histogram records the same counts by type for the dashboard. Failure entries contain no prompt, response or
   error text.
 - The reporter allows ordinary evidence quotes, including dates, header values, and worker text.
   It rejects copied evidence when it includes an instruction-like phrase or the closing `</findings>`
