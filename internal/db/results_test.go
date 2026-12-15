@@ -224,7 +224,7 @@ func assertReport(t *testing.T, ctx context.Context, store *Store, id, want stri
 	t.Helper()
 	var count int
 	var matches bool
-	if err := store.pool.QueryRow(ctx, `SELECT count(*), COALESCE(bool_and(score_version = 2 AND created_at IS NOT NULL
+	if err := store.pool.QueryRow(ctx, `SELECT count(*), COALESCE(bool_and(score_version = 3 AND created_at IS NOT NULL
 		AND scores = NULLIF($2, '')::jsonb), false) FROM reports WHERE scan_id = $1::text::uuid`, id, want).Scan(&count, &matches); err != nil {
 		t.Fatal(err)
 	}
@@ -238,8 +238,8 @@ func assertReport(t *testing.T, ctx context.Context, store *Store, id, want stri
 		}
 		return
 	}
-	if count != 1 || !matches || scan.Score == nil || scan.Score.Version != 2 {
-		t.Fatalf("report count = %d, scores match = %t, scan score = %+v, want one version 2 report with %s", count, matches, scan.Score, want)
+	if count != 1 || !matches || scan.Score == nil || scan.Score.Version != 3 {
+		t.Fatalf("report count = %d, scores match = %t, scan score = %+v, want one version 3 report with %s", count, matches, scan.Score, want)
 	}
 	scores, err := json.Marshal(scan.Score.Scores)
 	if err != nil || string(scores) != want {

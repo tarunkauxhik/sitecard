@@ -532,3 +532,15 @@ Prometheus and Grafana, every panel query returned data, and the first 5xx after
 counted. The SLO panels matched hand calculations on 35 days of synthetic data. worker-browser did
 not run in that stack, so scans with browser checks ended partial at the deadline. Nothing was run
 on the VM or against the production metrics backend.
+
+HTTPS redirect false positive (2026-12-15), `fix/redirect-check`. `dns_tls.redirect` passed only when
+the HTTPS target had the scanned hostname, so `http://python.org` redirecting to
+`https://www.python.org/` got a warning. It now passes for a 301, 302, 307 or 308 to any absolute
+https URL without userinfo, and shows the target's scheme and host as evidence. `ScoreVersion` is 3.
+The report cache ignored that version before. Now Redis and Postgres reuse a scan only when its
+report has the current version, so the first scan of each URL after the deploy runs again. Old report
+links still work. The redirect cases failed on the old check, and the new cache test failed without
+the version rule. `task test` with local Postgres, Kafka and Redis (contracts 4, web 78,
+worker-browser 16, ai-reporter 86, none skipped) and `task lint` passed. On Windows, run `task test`
+from `C:\`, because Vitest fails to load the web tests from a lowercase `c:\` path. Next: review and
+merge the PR, then scan `http://python.org` in production and check that the redirect finding passes.
