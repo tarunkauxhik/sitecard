@@ -5,13 +5,12 @@ and performance, with a ranked list of fixes.
 
 **Live:** https://viratkohli.tech | **[How it works](https://viratkohli.tech/how-it-works)**
 
+
 ## Screenshots
 
-Placeholders for now.
-
-| Scan report | One scan as a trace | Production dashboard |
+| Scan report | One scan: 22 spans across 5 services | Production dashboard |
 | --- | --- | --- |
-| ![Scan report (placeholder)](docs/images/report.png) | ![Trace of one scan (placeholder)](docs/images/trace.png) | ![Grafana dashboard (placeholder)](docs/images/dashboard.png) |
+| ![Scan report for mozilla.org](docs/images/report.png) | ![Trace of one scan, from API to AI report](docs/images/trace.png) | ![Grafana dashboard](docs/images/dashboard.png) |
 
 ## Architecture
 
