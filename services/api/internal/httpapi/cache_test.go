@@ -23,6 +23,7 @@ import (
 	"github.com/tarunkauxhik/sitecard/internal/db"
 	"github.com/tarunkauxhik/sitecard/internal/netguard"
 	"github.com/tarunkauxhik/sitecard/internal/scancache"
+	"github.com/tarunkauxhik/sitecard/internal/scoring"
 )
 
 type submittedScan struct {
@@ -158,6 +159,26 @@ func TestReportCache(t *testing.T) {
 			}
 			if scan, err := f.store.GetScan(f.ctx, first.ID); err != nil || scan.Status != status {
 				t.Fatalf("original report = %+v, %v", scan, err)
+			}
+			f.assertCounts(t, 2, 2)
+		})
+	}
+}
+
+func TestReportCacheIgnoresOldScoreVersion(t *testing.T) {
+	for _, mode := range []string{"redis", "disabled"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newCacheFixture(t, mode)
+			first := readSubmission(t, f.post(0, false), http.StatusAccepted)
+			f.finish(t, first.ID, "done", time.Now())
+			f.setReportVersion(t, first.ID, scoring.ScoreVersion-1)
+			if mode == "redis" {
+				f.setRedis(t, f.cacheKey, first.ID)
+				f.delRedis(t, f.inflightKey)
+			}
+			got := readSubmission(t, f.post(1, false), http.StatusAccepted)
+			if got.Cached || got.Coalesced || got.ID == first.ID {
+				t.Fatalf("new scan response = %+v", got)
 			}
 			f.assertCounts(t, 2, 2)
 		})
@@ -409,6 +430,7 @@ func newCacheFixtureForPath(t testing.TB, mode, path string) *cacheFixture {
 		for _, q := range []string{
 			"DELETE FROM outbox WHERE key IN (SELECT id::text FROM scans WHERE url = $1)",
 			"DELETE FROM findings WHERE scan_id IN (SELECT id FROM scans WHERE url = $1)",
+			"DELETE FROM reports WHERE scan_id IN (SELECT id FROM scans WHERE url = $1)",
 			"DELETE FROM scans WHERE url = $1",
 		} {
 			if _, err := conn.Exec(cleanup, q, f.url); err != nil {
@@ -480,6 +502,15 @@ func (f *cacheFixture) addFinding(t testing.TB, id, check, status string, botBlo
 func (f *cacheFixture) markCompleted(t testing.TB, id, status string, at time.Time) {
 	t.Helper()
 	if _, err := f.conn.Exec(f.ctx, "UPDATE scans SET status = $2, completed_at = $3 WHERE id = $1", id, status, at); err != nil {
+		t.Fatal(err)
+	}
+	f.setReportVersion(t, id, scoring.ScoreVersion)
+}
+
+func (f *cacheFixture) setReportVersion(t testing.TB, id string, version int) {
+	t.Helper()
+	if _, err := f.conn.Exec(f.ctx, `INSERT INTO reports (scan_id, scores, score_version) VALUES ($1, '{}', $2)
+		ON CONFLICT (scan_id) DO UPDATE SET score_version = EXCLUDED.score_version`, id, version); err != nil {
 		t.Fatal(err)
 	}
 }

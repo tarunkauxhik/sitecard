@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/tarunkauxhik/sitecard/internal/netguard"
@@ -68,7 +67,7 @@ func (c dnsTLSCheck) run(ctx context.Context, host string) ([]Finding, error) {
 		})
 	}
 	status, location := c.redirect(ctx, host)
-	findings = append(findings, httpRedirectFinding(host, status, location))
+	findings = append(findings, httpRedirectFinding(status, location))
 
 	dnsCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
@@ -138,17 +137,22 @@ func certificateExpiry(cert *x509.Certificate, now time.Time) Finding {
 	return result
 }
 
-func httpRedirectFinding(host string, status int, location string) Finding {
-	const id = "dns_tls.redirect"
+func httpRedirectFinding(status int, location string) Finding {
+	result := Finding{ID: "dns_tls.redirect", Severity: "warning", Title: "HTTP does not redirect to HTTPS"}
+	target, err := url.Parse(location)
+	if err != nil || target.Scheme == "" || target.Hostname() == "" {
+		return result
+	}
+	// Paths, queries and userinfo can carry tokens, so evidence leaves them out.
+	result.Evidence = limitEvidence(target.Scheme + "://" + target.Host)
 	switch status {
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
-		target, err := url.Parse(location)
-		if err == nil && target.Scheme == "https" && target.User == nil &&
-			strings.EqualFold(strings.TrimSuffix(target.Hostname(), "."), strings.TrimSuffix(host, ".")) {
-			return Finding{ID: id, Severity: "pass", Title: "HTTP redirects to HTTPS"}
+		// Any host counts: sites often redirect between the apex and www, or to another domain.
+		if target.Scheme == "https" && target.User == nil {
+			result.Severity, result.Title = "pass", "HTTP redirects to HTTPS"
 		}
 	}
-	return Finding{ID: id, Severity: "warning", Title: "HTTP does not redirect to HTTPS"}
+	return result
 }
 
 func ipv6Finding(addresses []netip.Addr, err error) Finding {
